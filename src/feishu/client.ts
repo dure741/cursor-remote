@@ -1,5 +1,6 @@
 import { Client, EventDispatcher, WSClient } from '@larksuiteoapi/node-sdk';
-import type { IFeishuConfig } from '../config.js';
+import type { IFeishuConfig, IFeishuDisplayConfig } from '../config.js';
+import type { FeishuMsgFormat } from './sdk-message.js';
 import { getLogger } from '../utils/logger.js';
 import { FeishuMessenger } from './message.js';
 import { parseMessageEvent } from './event-handler.js';
@@ -24,8 +25,15 @@ export class FeishuClient {
     this.messenger = new FeishuMessenger(this.client);
   }
 
-  /** 获取消息发送器 */
-  getMessenger(): FeishuMessenger {
+  /** 获取消息发送器（可按渲染模式创建新实例） */
+  getMessenger(options?: {
+    msgFormat?: FeishuMsgFormat;
+    cardTemplateId?: string;
+    feishuDisplay?: IFeishuDisplayConfig;
+  }): FeishuMessenger {
+    if (options) {
+      return new FeishuMessenger(this.client, options);
+    }
     return this.messenger;
   }
 

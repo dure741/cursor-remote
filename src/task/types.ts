@@ -13,6 +13,8 @@ export interface ITaskSource {
   senderId: string;
 }
 
+import type { AgentMode } from '../config.js';
+
 /** 任务定义 */
 export interface ITask {
   /** 任务唯一 ID */
@@ -23,6 +25,12 @@ export interface ITask {
   projectPath: string;
   /** 用户的自然语言 prompt */
   prompt: string;
+  /** 任务级模式覆盖 */
+  agentMode?: AgentMode;
+  /** 任务级模型覆盖 */
+  model?: string;
+  /** 是否已获准使用扩展 */
+  mcpApproved?: boolean;
   /** 任务状态 */
   status: TaskStatus;
   /** 任务创建时间 */

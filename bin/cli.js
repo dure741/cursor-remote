@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { resolve, dirname, join } from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'fs';
 import { createInterface } from 'readline';
 import { homedir } from 'os';
@@ -200,8 +200,9 @@ async function cmdStart() {
     process.exit(1);
   }
 
-  // 启动主程序
-  await import(resolve(__dirname, '..', 'dist', 'index.js'));
+  // 启动主程序（Windows 需 file:// URL）
+  const entry = resolve(__dirname, '..', 'dist', 'index.js');
+  await import(pathToFileURL(entry).href);
 }
 
 // ─── 主入口 ──────────────────────────────────────────

@@ -16,7 +16,7 @@
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "build": "tsc",
-    "postbuild": "chmod +x bin/cli.js",
+    "postbuild": "node scripts/postbuild.mjs",
     "prepublishOnly": "npm run build",
     "lint": "eslint src --ext .ts"
   },

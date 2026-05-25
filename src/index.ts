@@ -8,7 +8,8 @@ import { TaskManager } from './task/manager.js';
 import { CursorAgentExecutor } from './executor/cursor-agent.js';
 import { StreamReporter } from './executor/reporter.js';
 import { SessionStore } from './session/store.js';
-import { existsSync } from 'fs';
+import { McpConfirmHandler } from './mcp/confirm-handler.js';
+import { resolveProjectPath } from './orchestrator/resolve-project.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -22,29 +23,73 @@ async function main(): Promise<void> {
   logger.info({ cursorAgent: config.cursor.agentPath }, 'Cursor Agent 路径');
   logger.info({ defaultProject: config.cursor.defaultProjectPath }, '默认项目路径');
 
-  // 初始化各模块
   const feishuClient = new FeishuClient(config.feishu);
-  const messenger = feishuClient.getMessenger();
-  const reporter = new StreamReporter(messenger, config.stream.pushInterval);
+  const messenger = feishuClient.getMessenger({
+    msgFormat: config.stream.msgFormat,
+    cardTemplateId: config.stream.cardTemplateId || undefined,
+    feishuDisplay: config.stream.feishu,
+  });
+  const reporter = new StreamReporter(messenger, config.stream);
   const sessionStore = new SessionStore();
-  const executor = new CursorAgentExecutor(config.cursor);
+  const mcpConfirm = new McpConfirmHandler();
 
-  // 任务管理器
+  const executors = new Map<string, CursorAgentExecutor>();
+  const getExecutor = (chatId: string): CursorAgentExecutor => {
+    let ex = executors.get(chatId);
+    if (!ex) {
+      ex = new CursorAgentExecutor(config.cursor);
+      executors.set(chatId, ex);
+    }
+    return ex;
+  };
+
   const taskManager = new TaskManager({
     onStart: async (task) => reporter.onTaskStart(task),
     onOutput: async (task, chunk) => reporter.onOutput(task, chunk),
     onComplete: async (task) => reporter.onTaskComplete(task),
-    onError: async (task, error) => reporter.onTaskError(task, error),
+    onError: async (task, error) => {
+      sessionStore.delete(task.source.chatId);
+      await reporter.onTaskError(task, error);
+    },
     onCancelled: async (task) => reporter.onTaskCancelled(task),
   });
 
-  // 注册执行器 — 带 session 恢复
-  taskManager.setExecutor(async (task) => {
-    const projectPath = task.projectPath;
-    const feishuChatId = task.source.chatId;
+  async function runTask(
+    message: IParsedMessage,
+    projectPath: string,
+    prompt: string,
+    options?: { agentMode?: '' | 'plan' | 'ask'; model?: string }
+  ): Promise<void> {
+    const mcpApproved = mcpConfirm.isApproved(message.chatId, config.cursor);
 
-    // 查找已有的 session
-    const existingSession = sessionStore.get(feishuChatId, projectPath);
+    const runningTaskId = taskManager.cancelChatTasks(message.chatId);
+    if (runningTaskId) {
+      getExecutor(message.chatId).killActive();
+      logger.info({ chatId: message.chatId, cancelledTaskId: runningTaskId }, '新消息到达，已终止旧任务');
+    }
+
+    await taskManager.createTask(
+      {
+        messageId: message.messageId,
+        chatId: message.chatId,
+        chatType: message.chatType,
+        senderId: message.senderId,
+      },
+      projectPath,
+      prompt,
+      {
+        agentMode: options?.agentMode,
+        model: options?.model,
+        mcpApproved,
+      }
+    );
+  }
+
+  taskManager.setExecutor(async (task) => {
+    const feishuChatId = task.source.chatId;
+    const executor = getExecutor(feishuChatId);
+
+    const existingSession = sessionStore.get(feishuChatId, task.projectPath);
     const resumeSessionId = existingSession?.agentSessionId;
 
     if (resumeSessionId) {
@@ -56,7 +101,6 @@ async function main(): Promise<void> {
       logger.info({ feishuChatId }, '创建新会话');
     }
 
-    // 执行，拿到 session_id
     const result = await executor.execute(
       task,
       {
@@ -67,17 +111,12 @@ async function main(): Promise<void> {
       resumeSessionId
     );
 
-    // 保存 session_id 映射
     if (result.sessionId) {
-      sessionStore.set(feishuChatId, result.sessionId, projectPath);
-      logger.debug(
-        { feishuChatId, agentSessionId: result.sessionId },
-        '会话已保存'
-      );
+      sessionStore.set(feishuChatId, result.sessionId, task.projectPath);
+      logger.debug({ feishuChatId, agentSessionId: result.sessionId }, '会话已保存');
     }
   });
 
-  // 用户鉴权
   const allowedUserIds = new Set(config.security.allowedUserIds);
   let pairingCode: string | null = null;
 
@@ -97,25 +136,69 @@ async function main(): Promise<void> {
       '收到消息'
     );
 
-    // 配对模式：验证配对码并绑定用户
     if (pairingCode && message.text.trim() === pairingCode) {
       allowedUserIds.add(message.senderId);
       pairingCode = null;
       try {
         saveAllowedUserId(message.senderId);
         logger.info({ senderId: message.senderId }, '用户配对成功，已写入配置');
-        await messenger.replyText(message.messageId, `✅ 配对成功！已绑定你的身份，只有你可以使用此机器人。`);
+        await messenger.replyText(
+          message.messageId,
+          '✅ 配对成功！已绑定你的身份，只有你可以使用此机器人。'
+        );
       } catch (err) {
         logger.error({ err }, '保存配对信息失败');
-        await messenger.replyText(message.messageId, '配对成功，但写入配置文件失败，请手动配置 ALLOWED_USER_IDS');
+        await messenger.replyText(
+          message.messageId,
+          '配对成功，但写入配置文件失败，请手动配置 ALLOWED_USER_IDS'
+        );
       }
       return;
     }
 
-    // 白名单校验
     if (allowedUserIds.size > 0 && !allowedUserIds.has(message.senderId)) {
       logger.warn({ senderId: message.senderId }, '未授权用户，已忽略');
       return;
+    }
+
+    if (mcpConfirm.hasPending(message.chatId)) {
+      const action = mcpConfirm.parseConfirmReply(message.text);
+      if (action === 'confirm') {
+        mcpConfirm.approve(message.chatId);
+        const pending = mcpConfirm.takePending(message.chatId);
+        if (pending) {
+          await messenger.replyText(message.messageId, '✅ 已确认，开始执行任务…');
+          await runTask(
+            { ...message, messageId: pending.source.messageId },
+            pending.projectPath,
+            pending.prompt,
+            { agentMode: pending.agentMode, model: pending.model }
+          );
+        } else {
+          await messenger.replyText(message.messageId, '✅ 已确认，请重新发送你的任务。');
+        }
+        return;
+      }
+      if (action === 'cancel') {
+        mcpConfirm.takePending(message.chatId);
+        await messenger.replyText(message.messageId, '已取消，未启用扩展能力。');
+        return;
+      }
+    }
+
+    if (!mcpConfirm.hasPending(message.chatId)) {
+      const quickConfirm = mcpConfirm.parseConfirmReply(message.text);
+      if (
+        quickConfirm === 'confirm' &&
+        mcpConfirm.needsConfirm(message.chatId, config.cursor)
+      ) {
+        mcpConfirm.approve(message.chatId);
+        await messenger.replyText(
+          message.messageId,
+          '✅ 本会话已确认扩展能力，请发送你的任务。'
+        );
+        return;
+      }
     }
 
     const command = parseCommand(message.text);
@@ -135,37 +218,50 @@ async function main(): Promise<void> {
         break;
       }
 
+      case 'mcp_revoke': {
+        mcpConfirm.revoke(message.chatId);
+        await messenger.replyText(message.messageId, '已撤销扩展确认，下次执行任务前会再次询问。');
+        break;
+      }
+
       case 'run': {
-        const projectPath = command.projectPath ?? config.cursor.defaultProjectPath;
-        const prompt = command.prompt ?? '';
+        try {
+          const resolved = resolveProjectPath(command.projectPath, config.cursor);
+          const prompt = command.prompt ?? '';
 
-        if (!existsSync(projectPath)) {
-          await messenger.replyText(message.messageId, `路径不存在: ${projectPath}`);
-          return;
+          if (!prompt) {
+            await messenger.replyText(message.messageId, '请输入任务描述');
+            return;
+          }
+
+          if (mcpConfirm.needsConfirm(message.chatId, config.cursor)) {
+            mcpConfirm.setPending(message.chatId, {
+              source: {
+                messageId: message.messageId,
+                chatId: message.chatId,
+                chatType: message.chatType,
+                senderId: message.senderId,
+              },
+              projectPath: resolved.projectPath,
+              prompt,
+              agentMode: command.agentMode,
+              model: command.model,
+            });
+            await messenger.replyText(
+              message.messageId,
+              mcpConfirm.buildConfirmPrompt(config.cursor, resolved.projectPath)
+            );
+            return;
+          }
+
+          await runTask(message, resolved.projectPath, prompt, {
+            agentMode: command.agentMode,
+            model: command.model,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await messenger.replyText(message.messageId, `❌ ${msg}`);
         }
-
-        if (!prompt) {
-          await messenger.replyText(message.messageId, '请输入任务描述');
-          return;
-        }
-
-        // 新消息到达，自动取消同一会话中正在执行/排队的旧任务
-        const runningTaskId = taskManager.cancelChatTasks(message.chatId);
-        if (runningTaskId && executor.activeTaskId === runningTaskId) {
-          executor.killActive();
-          logger.info({ chatId: message.chatId, cancelledTaskId: runningTaskId }, '新消息到达，已终止旧任务');
-        }
-
-        await taskManager.createTask(
-          {
-            messageId: message.messageId,
-            chatId: message.chatId,
-            chatType: message.chatType,
-            senderId: message.senderId,
-          },
-          projectPath,
-          prompt
-        );
         break;
       }
 
@@ -176,6 +272,11 @@ async function main(): Promise<void> {
           : taskManager.getRecentTask();
 
         const parts: string[] = [];
+        parts.push(
+          mcpConfirm.isApproved(message.chatId, config.cursor)
+            ? '扩展能力: 已确认'
+            : '扩展能力: 待确认（发任务时会提示）'
+        );
 
         if (sessionInfo) {
           parts.push(sessionInfo);
@@ -189,7 +290,9 @@ async function main(): Promise<void> {
             : task.startedAt
               ? Date.now() - task.startedAt
               : 0;
-          parts.push(`\n最近任务: ${task.status}${duration > 0 ? ` (${(duration / 1000).toFixed(1)}s)` : ''}`);
+          parts.push(
+            `\n最近任务: ${task.status}${duration > 0 ? ` (${(duration / 1000).toFixed(1)}s)` : ''}`
+          );
         }
 
         await messenger.replyText(message.messageId, parts.join('\n'));
@@ -203,8 +306,12 @@ async function main(): Promise<void> {
         }
 
         const cancelled = taskManager.cancelTask(command.taskId);
-        if (cancelled && executor.activeTaskId === command.taskId) {
-          executor.killActive();
+        if (cancelled) {
+          for (const ex of executors.values()) {
+            if (ex.activeTaskId === command.taskId) {
+              ex.killActive();
+            }
+          }
         }
 
         await messenger.replyText(
@@ -220,15 +327,15 @@ async function main(): Promise<void> {
     }
   });
 
-  // 启动
   await feishuClient.start();
   logger.info('Cursor Remote 已就绪，等待消息...');
 
-  // 优雅退出
   const gracefulShutdown = (signal: string) => {
     logger.info({ signal }, '收到退出信号，正在关闭...');
     reporter.cleanup();
-    executor.killActive();
+    for (const ex of executors.values()) {
+      ex.killActive();
+    }
     feishuClient.stop();
     logger.info('已安全退出');
     process.exit(0);

@@ -1,9 +1,10 @@
 import { config as dotenvConfig } from 'dotenv';
 import { resolve, join } from 'path';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
-import { homedir } from 'os';
+import { homedir, platform } from 'os';
+import type { FeishuMsgFormat } from './feishu/sdk-message.js';
+import { parseMsgFormat } from './feishu/sdk-message.js';
 
-// 加载 .env 文件（优先级: CLI 指定 > ~/.feishu-cursor/config.env > 当前目录 .env）
 const customEnvPath = process.env['DOTENV_CONFIG_PATH'];
 const homeConfigPath = join(homedir(), '.cursor-remote', 'config.env');
 
@@ -37,38 +38,81 @@ function optionalEnvNumber(key: string, defaultValue: number): number {
   return parsed;
 }
 
+function optionalEnvBool(key: string, defaultValue: boolean): boolean {
+  const value = process.env[key];
+  if (value === undefined || value === '') return defaultValue;
+  return value === '1' || value.toLowerCase() === 'true' || value.toLowerCase() === 'yes';
+}
+
 /** 飞书应用配置 */
 export interface IFeishuConfig {
   appId: string;
   appSecret: string;
 }
 
+export type AgentMode = '' | 'plan' | 'ask';
+
+export type SandboxMode = '' | 'enabled' | 'disabled';
+
 /** Cursor Agent 配置 */
 export interface ICursorConfig {
-  /** cursor-agent 二进制路径 */
   agentPath: string;
-  /** 默认工作目录 */
   defaultProjectPath: string;
-  /** 任务超时（毫秒） */
   taskTimeout: number;
+  /** 模型 ID，空则使用 CLI 默认 */
+  model: string;
+  /** 默认执行模式：空=全能改代码，plan/ask=只读 */
+  agentMode: AgentMode;
+  sandbox: SandboxMode;
+  /** 用户确认后是否传 --approve-mcps */
+  approveMcpsAfterConfirm: boolean;
+  /** 跳过飞书确认（仅建议本机自用） */
+  mcpSkipConfirm: boolean;
+  /** 项目路径别名 alias=path,alias2=path2 */
+  projectAliases: Record<string, string>;
+  /** 飞书任务是否在 prompt 前注入格式提示 */
+  feishuAgentHint: boolean;
+  feishuAgentHintText: string;
+}
+
+/** 飞书展示与分片 */
+export interface IFeishuDisplayConfig {
+  /** 每张卡片正文上限（字符） */
+  cardChunkChars: number;
+  /** 超长时连发多张卡片 */
+  cardSplit: boolean;
+  /** 最多连发张数 */
+  cardSplitMax: number;
+  /** 调用 Agent 前注入飞书格式提示 */
+  agentHint: boolean;
+  /** 自定义提示前缀，空则用内置 */
+  agentHintText: string;
 }
 
 /** 流式推送配置 */
 export interface IStreamConfig {
   pushInterval: number;
+  outputMaxLength: number;
+  /** 完成态使用富消息（post md / 卡片） */
+  useRichPost: boolean;
+  /**
+   * sdk_card：SDK messageCard.defaultCard（默认）
+   * md_post：富文本 post + md（可 update 同条消息）
+   */
+  msgFormat: FeishuMsgFormat;
+  /** 飞书卡片模板 ID（配置后用 replyByCard，变量 title/content） */
+  cardTemplateId: string;
+  feishu: IFeishuDisplayConfig;
 }
 
-/** 日志配置 */
 export interface ILogConfig {
   level: string;
 }
 
-/** 安全配置 */
 export interface ISecurityConfig {
   allowedUserIds: string[];
 }
 
-/** 全局配置 */
 export interface IAppConfig {
   feishu: IFeishuConfig;
   cursor: ICursorConfig;
@@ -80,23 +124,48 @@ export interface IAppConfig {
 function resolveCursorAgentPath(): string {
   const envPath = process.env['CURSOR_AGENT_PATH'];
 
-  // 优先使用环境变量指定的路径
   if (envPath) {
     const resolved = resolve(envPath);
     if (existsSync(resolved)) return resolved;
     throw new Error(`CURSOR_AGENT_PATH 指定的路径不存在: ${resolved}`);
   }
 
-  // 默认安装路径
+  if (platform() === 'win32') {
+    const localAppData = process.env['LOCALAPPDATA'] ?? join(homedir(), 'AppData', 'Local');
+    const winAgent = join(localAppData, 'cursor-agent', 'agent.cmd');
+    if (existsSync(winAgent)) return winAgent;
+  }
+
   const home = homedir();
   const defaultPath = resolve(home, '.local/bin/cursor-agent');
   if (existsSync(defaultPath)) return defaultPath;
 
-  // 尝试 PATH 中查找
   return 'cursor-agent';
 }
 
+function parseProjectAliases(raw: string): Record<string, string> {
+  const aliases: Record<string, string> = {};
+  if (!raw.trim()) return aliases;
+
+  for (const part of raw.split(',')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    const value = resolve(part.slice(eq + 1).trim());
+    if (key && value) aliases[key] = value;
+  }
+  return aliases;
+}
+
 export function loadConfig(): IAppConfig {
+  const agentModeRaw = optionalEnv('CURSOR_AGENT_MODE', '').toLowerCase();
+  const agentMode: AgentMode =
+    agentModeRaw === 'plan' || agentModeRaw === 'ask' ? agentModeRaw : '';
+
+  const sandboxRaw = optionalEnv('CURSOR_SANDBOX', '').toLowerCase();
+  const sandbox: SandboxMode =
+    sandboxRaw === 'enabled' || sandboxRaw === 'disabled' ? sandboxRaw : '';
+
   const config: IAppConfig = {
     feishu: {
       appId: requireEnv('FEISHU_APP_ID'),
@@ -106,9 +175,28 @@ export function loadConfig(): IAppConfig {
       agentPath: resolveCursorAgentPath(),
       defaultProjectPath: optionalEnv('DEFAULT_PROJECT_PATH', homedir()),
       taskTimeout: optionalEnvNumber('TASK_TIMEOUT', 600_000),
+      model: optionalEnv('CURSOR_MODEL', ''),
+      agentMode,
+      sandbox,
+      approveMcpsAfterConfirm: true,
+      mcpSkipConfirm: optionalEnvBool('MCP_SKIP_CONFIRM', false),
+      projectAliases: parseProjectAliases(optionalEnv('PROJECT_ALIASES', '')),
+      feishuAgentHint: optionalEnvBool('FEISHU_AGENT_HINT', false),
+      feishuAgentHintText: optionalEnv('FEISHU_AGENT_HINT_TEXT', ''),
     },
     stream: {
       pushInterval: optionalEnvNumber('STREAM_PUSH_INTERVAL', 3000),
+      outputMaxLength: optionalEnvNumber('OUTPUT_MAX_LENGTH', 3000),
+      useRichPost: optionalEnvBool('FEISHU_USE_RICH_POST', true),
+      msgFormat: parseMsgFormat(optionalEnv('FEISHU_MSG_FORMAT', 'sdk_card')),
+      cardTemplateId: optionalEnv('FEISHU_CARD_TEMPLATE_ID', ''),
+      feishu: {
+        cardChunkChars: optionalEnvNumber('FEISHU_CARD_CHUNK_CHARS', 6500),
+        cardSplit: optionalEnvBool('FEISHU_CARD_SPLIT', true),
+        cardSplitMax: optionalEnvNumber('FEISHU_CARD_SPLIT_MAX', 3),
+        agentHint: optionalEnvBool('FEISHU_AGENT_HINT', true),
+        agentHintText: optionalEnv('FEISHU_AGENT_HINT_TEXT', ''),
+      },
     },
     log: {
       level: optionalEnv('LOG_LEVEL', 'info'),
@@ -121,7 +209,6 @@ export function loadConfig(): IAppConfig {
     },
   };
 
-  // 校验默认项目路径
   if (!existsSync(config.cursor.defaultProjectPath)) {
     throw new Error(`DEFAULT_PROJECT_PATH 不存在: ${config.cursor.defaultProjectPath}`);
   }
@@ -129,10 +216,9 @@ export function loadConfig(): IAppConfig {
   return config;
 }
 
-/** 将 ALLOWED_USER_IDS 持久化写入配置文件 */
 export function saveAllowedUserId(userId: string): void {
-  const configPath = process.env['DOTENV_CONFIG_PATH']
-    || join(homedir(), '.cursor-remote', 'config.env');
+  const configPath =
+    process.env['DOTENV_CONFIG_PATH'] || join(homedir(), '.cursor-remote', 'config.env');
 
   if (!existsSync(configPath)) return;
 

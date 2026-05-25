@@ -1,134 +1,85 @@
 # cursor-remote
 
-通过 IM 聊天远程控制本地 Cursor Agent — 发条消息就能让 AI 帮你写代码。
+通过飞书等 IM 远程驱动**本机** Cursor Agent — 在聊天里发消息，让 AI 在你的项目目录里写代码、查问题。
+
+> **本仓库说明**  
+> 这是基于 [zhoulei-source/cursor-remote](https://github.com/zhoulei-source/cursor-remote) v1.1.2 的增强分叉，维护者：[dure741/cursor-remote](https://github.com/dure741/cursor-remote)。  
+> npm 上的 [`cursor-remote`](https://www.npmjs.com/package/cursor-remote) 仍为上游包；使用本分叉请 **从 GitHub 克隆后本地运行**（见下方「从源码运行」）。  
+> 分叉特性摘要见 [FORK.md](./FORK.md)。
 
 ```
-你: 帮我给 Button 组件加个 loading 状态
-🤖: 正在分析项目结构...
-🤖: ✅ 完成 (32.5s)
-    修改文件: components/Button.tsx, Button.module.css
+你: 帮我在 cursor-remote 里加一段日志
+🤖: 🤔 思考中...（同一条消息会流式更新）
+🤖: ✅ 任务完成（结果见上一条卡片消息）
+    [飞书卡片] 任务结果 + 修改文件列表
+    终端仍打印完整 Agent 输出
 ```
 
-## 效果展示
+## 特性（本分叉相对上游）
 
-### 💬 自然语言对话
-
-直接给机器人发消息，像和同事聊天一样。
-
-<img src="assets/demo-chat.jpg" width="600" alt="飞书对话演示 — 基础问答">
-
-### 🔍 项目分析
-
-让 Agent 帮你分析项目结构、理解代码逻辑。
-
-<img src="assets/demo-analysis-1.jpg" width="600" alt="飞书对话演示 — 项目分析（上）">
-
-<img src="assets/demo-analysis-2.jpg" width="600" alt="飞书对话演示 — 项目分析（下）">
-
-### ⏳ 实时进度 → ✅ 任务完成
-
-飞书支持**消息编辑**，Agent 执行过程中进度会实时更新到同一条消息上，无需等到任务结束。
-
-<img src="assets/demo-task-running.jpg" width="600" alt="飞书对话演示 — 任务执行中">
-
-<img src="assets/demo-task-complete.jpg" width="600" alt="飞书对话演示 — 任务完成">
-
-### ⏹️ 新消息自动中断旧任务
-
-发了新消息？正在执行的旧任务会自动取消，立即开始处理新请求。
-
-<img src="assets/demo-task-stop.jpg" width="600" alt="飞书对话演示 — 任务中断">
-
+| 能力 | 说明 |
+|------|------|
+| 飞书官方 SDK | 长连接、`im.message` 收发；完成态用 `messageCard.defaultCard` 或 JSON 2.0 **原生表格** |
+| 展示适配 | `feishu-adapt`：Mermaid/HTML/代码引用处理；超长回复最多 **3 张卡片**分片 |
+| MCP | 读取本机 `~/.cursor/mcp.json` 与项目 `.cursor/mcp.json`；飞书确认后传 `--approve-mcps` |
+| 会话 | 按飞书 `chatId` 持久化 Agent session；`/new` 清空 |
+| 队列 | 同一聊天串行执行；新消息会取消当前任务 |
+| 模式 | `/plan`、`/ask`、默认全能；`/model` 指定模型 |
+| 多项目 | `PROJECT_ALIASES` + `@别名 任务`；`/run 路径 任务` |
+| Windows | 推荐 `CURSOR_AGENT_NODE` + `CURSOR_AGENT_INDEX` 直连，避免 `.cmd` + shell 拆坏 prompt |
 
 ## 为什么需要它
 
-Cursor 是一个强大的 AI 编程助手，但你必须坐在电脑前才能用。
+Cursor Agent 很强，但通常要坐在电脑前。本工具用 IM 平台的 **WebSocket 长连接**（无需公网 IP、无需自建服务器）把消息转到本机 `cursor-agent`，结果再推回 IM。
 
-**cursor-remote** 把 Cursor Agent 接入你日常使用的 IM 工具，随时随地远程操控：
-
-- 🛋️ **不在工位也能写代码** — 开会时想到一个 bug，发条消息就能修
-- 📱 **手机上就能操作** — 通勤路上、午饭时间，随时给 AI 下任务
-- 💬 **自然语言交互** — 不需要任何特殊格式，直接说人话
-- 🔄 **多轮对话** — 同一聊天窗口内自动保持上下文，像和同事聊天一样
-- 📡 **实时进度可见** — 利用飞书消息编辑能力，执行过程实时更新到同一条消息，打开聊天即可掌握进度
+- 代码与 Agent 会话都在**你的电脑**上执行，不经过第三方中转仓库
+- 飞书支持**编辑同一条消息**，执行中可看到流式预览（纯文本，约 1500 字内）
+- 完成态为**新发的交互卡片**（`sdk_card` 模式下不可把卡片更新成最终结果）
 
 ## 支持的 IM 平台
 
-| 平台 | 状态 | 说明 |
-|---|---|---|
-| **飞书 / Lark** | ✅ 已支持 | WebSocket 长连接，零公网依赖 |
-| 钉钉 | 🔜 计划中 | — |
-| 企业微信 | 🔜 计划中 | — |
-| Slack | 🔜 计划中 | — |
-| Telegram | 🔜 计划中 | — |
-
-欢迎 PR 贡献新平台的适配！
-
-## 设计理念
-
-### 零公网依赖
-
-没有服务器，没有公网 IP，不需要域名。利用 IM 平台的 **WebSocket 长连接**机制，本地进程主动连上 IM 服务器。你的代码不会经过任何中间服务器。
-
-### 三步上手
-
-```bash
-npm i -g cursor-remote    # 安装
-cursor-remote init         # 配置
-cursor-remote start        # 启动
-```
-
-### 架构透明
-
-```
-IM 用户 → WebSocket → 本地 Bridge → cursor-agent CLI → 你的项目目录
-                                  ↓
-                          结果推送回 IM
-```
-
-没有黑盒。Bridge 只做三件事：接收消息、调用 cursor-agent、把结果发回去。
+| 平台 | 状态 |
+|------|------|
+| 飞书 / Lark | ✅ |
+| 钉钉 / 企业微信 / Slack 等 | 🔜 上游路线图，欢迎 PR |
 
 ## 快速开始
 
-### 🚀 一键安装（推荐）
-
-推荐使用 Cursor Agent 模式（Claude Opus 4.6 模型），使用以下提示词快捷安装：
-
-```
-根据 https://github.com/zhoulei-source/cursor-remote 帮我链接飞书与 Cursor Agent
-首先给出部署计划，再一步步执行
-如果过程中需要我提供啥信息请告诉我，你可以调用已有 MCP 服务，或写脚本等完成此任务
-```
-
 ### 前置条件
 
-- **Node.js** >= 18
-- **Cursor** 已安装且有 `cursor-agent` 命令
-- 一个已配置好的 **IM 应用**（见下方各平台配置指南）
+- Node.js >= 18
+- 本机已安装 **Cursor**，且能使用 `cursor-agent`（或配置 `CURSOR_AGENT_PATH`）
+- 飞书开放平台**企业自建应用**（机器人 + 长连接事件）
 
-### 安装
+### 方式 A：从源码运行（本分叉，推荐）
+
+```powershell
+git clone https://github.com/dure741/cursor-remote.git
+cd cursor-remote
+npm install
+cp .env.example %USERPROFILE%\.cursor-remote\config.env
+# 编辑 config.env，填写 FEISHU_APP_ID、FEISHU_APP_SECRET、DEFAULT_PROJECT_PATH 等
+
+npm run build
+npm run dev
+# 或: npm start
+```
+
+配置目录：`~/.cursor-remote/config.env`（Windows：`%USERPROFILE%\.cursor-remote\config.env`）。
+
+### 方式 B：npm 全局安装（上游包）
 
 ```bash
 npm i -g cursor-remote
-```
-
-### 初始化配置
-
-```bash
 cursor-remote init
-```
-
-交互式引导你输入 IM 凭证、项目路径等，配置保存在 `~/.cursor-remote/config.env`。
-
-### 启动
-
-```bash
 cursor-remote start
 ```
 
-### 身份绑定（首次启动）
+功能以 npm 发布版为准，**不一定包含**本仓库的 SDK 表格、MCP 确认、Windows node 启动等改动。
 
-首次启动时，终端会显示一个 6 位配对码：
+### 首次身份绑定
+
+`ALLOWED_USER_IDS` 为空时，启动终端会显示 **6 位配对码**，在飞书里发给机器人即可绑定；之后仅该用户可使用。
 
 ```
 ========================================
@@ -137,208 +88,146 @@ cursor-remote start
 ========================================
 ```
 
-在飞书中给机器人发送这个配对码，即可完成绑定。绑定后：
+成功日志示例：`飞书 WebSocket 长连接已启动`、`Cursor Remote 已就绪，等待消息...`。
 
-- 你的身份会自动写入 `~/.cursor-remote/config.env`
-- **只有你能使用这个机器人**，即使拉进群聊，其他人的消息也会被忽略
-- 配对码一次性有效，重启服务后如需重新配对，删除配置中的 `ALLOWED_USER_IDS` 即可
-
-看到以下日志说明成功：
-
-```
-Cursor Remote 启动中...
-WebSocket 长连接已启动
-已就绪，等待消息...
-```
-
-现在去 IM 里找到你的机器人，发条消息试试！
-
-## 飞书应用配置指南
-
-<details>
-<summary>📖 点击展开飞书配置步骤</summary>
+## 飞书应用配置
 
 1. 打开 [飞书开放平台](https://open.feishu.cn)，创建「企业自建应用」
-2. 添加应用能力 → 启用「机器人」
-3. 事件与回调 → 加密策略选择「使用长连接接收事件」
-4. 添加事件订阅：`im.message.receive_v1`（接收消息）
-5. 权限管理 → 添加以下权限：
-   - `im:message` — 读取消息
-   - `im:message:send_as_bot` — 以机器人身份发消息
-   - `im:chat` — 获取会话信息
-6. 版本管理与发布 → 创建版本并发布
-7. 记下 **App ID** 和 **App Secret**，在 `cursor-remote init` 时填入
+2. 启用「机器人」
+3. **事件与回调** → 接收方式：**使用长连接接收事件**
+4. 订阅事件：`im.message.receive_v1`
+5. 权限（至少）：`im:message`、`im:message:send_as_bot`、`im:chat`；使用交互卡片时按开放平台提示开通消息相关权限
+6. 发布应用，获取 **App ID** / **App Secret** 写入 `config.env`
+7. 把机器人拉进需要使用的群聊或单聊
 
-</details>
+## 在飞书里怎么用
 
-## 聊天中的使用方式
+### 直接发消息（最常用）
 
-### 直接对话（最常用）
-
-直接给机器人发消息，像和同事聊天一样：
+任意中文任务，默认在 `DEFAULT_PROJECT_PATH` 下执行，并尽量保持同一会话上下文（`/new` 可重置）。
 
 ```
-你: 帮我看看项目里有哪些 TODO 注释
-你: 把 utils/date.ts 里的日期格式化函数改成支持时区
-你: 写一个单元测试覆盖 UserService 的核心方法
+重构一下登录表单校验
+列出 src 目录结构
 ```
 
-同一个聊天窗口内**自动保持上下文**，AI 记得之前聊了什么。
+### 指令一览
 
-### 指令
+| 输入 | 说明 |
+|------|------|
+| 直接发文本 | 默认项目 + 全能模式（可改代码） |
+| `@别名 描述` | 使用 `PROJECT_ALIASES` 中的项目 |
+| `/run C:\path\to\proj 描述` | 指定目录（Windows 盘符路径） |
+| `/run ~/proj 描述` | 指定目录（Unix 风格路径） |
+| `/plan 描述` | 只规划，不改文件 |
+| `/ask 描述` | 只问答 |
+| `/model 模型名 描述` | 指定模型 |
+| `/new` | 新会话（清除 Agent 上下文） |
+| `/status` | 会话与最近任务 |
+| `/cancel task-xxx` | 取消任务 |
+| `/mcp-revoke` | 撤销 MCP 确认（下次任务再询问） |
+| `/help` | 帮助 |
+| `确认` / `取消` | MCP 扩展能力确认流程 |
 
-| 指令 | 说明 | 示例 |
-|---|---|---|
-| 直接发文本 | 对默认项目执行任务 | `重构一下 login 页面的表单验证逻辑` |
-| `/run <路径> <描述>` | 指定项目路径执行 | `/run ~/work/my-app 添加暗色模式` |
-| `/new` | 开启新会话（清除上下文） | `/new` |
-| `/status` | 查看当前任务/会话状态 | `/status` |
-| `/cancel <task-id>` | 取消正在执行的任务 | `/cancel task-a1b2c3` |
-| `/help` | 显示帮助信息 | `/help` |
+### MCP 扩展能力
 
-### 执行过程
+首次执行任务前，机器人会列出将使用的 MCP（来自 `~/.cursor/mcp.json` 与当前项目 `.cursor/mcp.json`）。回复 **确认** 后，本会话后续任务会带 `--approve-mcps`（与在本机终端跑 Agent 时启用 MCP 类似）。
 
-```
-你: 给 Button 组件添加 loading 状态支持
+- 本机自用可设 `MCP_SKIP_CONFIRM=true`
+- 飞书发 `/mcp-revoke` 可撤销确认
 
-🤖: 🤔 思考中...
-🤖: [实时更新] 正在分析组件结构... ⏳ 执行中...
-🤖: 完成内容摘要...
-    📝 修改文件: components/Button.tsx, Button.module.css
-    ✅ 完成 (45.2s)
-```
+### 完成态消息形态
 
-## CLI 参考
+| `FEISHU_MSG_FORMAT` | 行为 |
+|---------------------|------|
+| `sdk_card`（默认） | 交互卡片；含 Markdown 表格时用 JSON 2.0 `table` 组件 |
+| `md_post` | 富文本 `post` + `md`，可尝试更新同一条消息 |
 
-```bash
-cursor-remote <命令> [选项]
-```
+流式阶段为**文本消息**预览；完成后为**新卡片**（及「思考中」那条改为短提示）。全文始终在**启动服务的终端**里打印。
 
-| 命令 | 说明 |
-|---|---|
-| `init` | 交互式初始化配置 |
-| `start` | 启动服务（默认） |
-| `config` | 查看当前配置状态 |
+## 配置说明
 
-| 选项 | 说明 |
-|---|---|
-| `--project=<路径>` | 覆盖默认项目路径 |
-| `--env=<路径>` | 指定配置文件路径 |
-| `--debug` | 开启调试日志 |
-| `-v, --version` | 显示版本号 |
-| `-h, --help` | 显示帮助信息 |
+文件：`~/.cursor-remote/config.env`（参考 [.env.example](./.env.example)）
 
-### 示例
+| 变量 | 说明 |
+|------|------|
+| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | 飞书应用凭证（必填） |
+| `ALLOWED_USER_IDS` | 允许使用的 open_id；留空则配对码绑定 |
+| `DEFAULT_PROJECT_PATH` | 默认工作目录 |
+| `PROJECT_ALIASES` | 如 `remote=C:\path\to\cursor-remote` |
+| `CURSOR_AGENT_PATH` | `agent.cmd` 或二进制路径 |
+| `CURSOR_AGENT_NODE` / `CURSOR_AGENT_INDEX` | **Windows 推荐**：直连 node，避免 prompt 被 cmd 截断 |
+| `CURSOR_MODEL` | 模型 ID，空则 CLI 默认 |
+| `CURSOR_AGENT_MODE` | 空 / `plan` / `ask` |
+| `MCP_SKIP_CONFIRM` | `true` 跳过飞书 MCP 确认 |
+| `FEISHU_MSG_FORMAT` | `sdk_card` / `md_post` |
+| `FEISHU_USE_RICH_POST` | 是否用富消息完成态 |
+| `FEISHU_CARD_CHUNK_CHARS` | 单张卡片字符上限（默认 6500） |
+| `FEISHU_CARD_SPLIT` / `FEISHU_CARD_SPLIT_MAX` | 超长分片连发（默认最多 3 张） |
+| `FEISHU_AGENT_HINT` | 是否在 prompt 前加飞书格式提示（Windows 建议先 `false`） |
+| `OUTPUT_MAX_LENGTH` | 流式/拼包参考长度 |
+| `STREAM_PUSH_INTERVAL` | 流式更新间隔（ms） |
+| `TASK_TIMEOUT` | 任务超时（ms） |
+| `LOG_LEVEL` | 日志级别 |
 
-```bash
-# 基本启动
-cursor-remote start
-
-# 指定项目路径
-cursor-remote start --project=~/work/my-project
-
-# 调试模式
-cursor-remote start --debug
-
-# 查看配置
-cursor-remote config
-```
-
-## 配置项
-
-配置文件位置：`~/.cursor-remote/config.env`
-
-| 变量 | 必填 | 默认值 | 说明 |
-|---|---|---|---|
-| `FEISHU_APP_ID` | ✅ | - | 飞书应用 App ID |
-| `FEISHU_APP_SECRET` | ✅ | - | 飞书应用 App Secret |
-| `ALLOWED_USER_IDS` | - | 空（首次启动通过配对码自动设置） | 允许使用的飞书用户 open_id，逗号分隔 |
-| `DEFAULT_PROJECT_PATH` | - | 用户主目录 | 默认项目路径 |
-| `CURSOR_AGENT_PATH` | - | 自动检测 | cursor-agent 二进制路径 |
-| `LOG_LEVEL` | - | `info` | 日志级别 (debug/info/warn/error) |
-| `STREAM_PUSH_INTERVAL` | - | `3000` | 流式推送间隔（毫秒） |
-| `TASK_TIMEOUT` | - | `600000` | 任务超时时间（毫秒） |
-
-## 架构
+## 架构（简要）
 
 ```
-┌──────────┐     WebSocket      ┌──────────────────────────────────┐
-│          │  ◄──────────────►  │  cursor-remote (本地运行)        │
-│  IM 用户  │                    │                                  │
-│ 飞书/钉钉 │   IM API 回复      │  ┌────────┐    ┌──────────────┐  │
-│  企微/..  │  ◄────────────────  │  │消息解析 │───►│ 任务管理器    │  │
-└──────────┘                    │  └────────┘    └──────┬───────┘  │
-                                │                       │          │
-                                │  ┌────────────┐ ┌─────▼───────┐  │
-                                │  │ IM Adapter │ │Cursor Agent │  │
-                                │  │ 飞书/钉钉/..│ │  执行器      │  │
-                                │  └────────────┘ └─────┬───────┘  │
-                                │                       │          │
-                                │               ┌───────▼───────┐  │
-                                │               │  cursor-agent │  │
-                                │               │    CLI 进程    │  │
-                                │               └───────────────┘  │
-                                └──────────────────────────────────┘
+飞书用户 → WebSocket 长连接 → cursor-remote (本地)
+              → 任务队列 / 会话 / MCP 确认
+              → cursor-agent CLI (--workspace, --resume, --approve-mcps)
+              → 项目目录
+              → 飞书回复（文本流式 + 卡片完成态）
 ```
 
-**核心模块：**
+核心代码：`src/feishu/`（SDK 封装）、`src/executor/`（Agent 子进程）、`src/orchestrator/`（参数与工作目录）、`src/mcp/`（确认）、`src/session/`（会话落盘）。
 
-- **IM Adapter** — 各平台适配器（当前：飞书 WSClient 长连接）
-- **消息解析器** — 用户消息 → 结构化指令，支持自然语言和 `/run` 等命令
-- **任务管理器** — 任务生命周期管理 + 串行队列，防止并发冲突
-- **Cursor Agent 执行器** — 子进程调用 `cursor-agent`，stream-json 流式解析
-- **会话管理** — IM 会话 ↔ cursor-agent session 映射，支持多轮对话
-- **流式推送** — 定时批量更新 IM 消息，实时展示执行进度
+## 开发与测试
 
-## 贡献新的 IM 平台
-
-欢迎贡献！添加新的 IM 平台适配器只需实现以下接口：
-
-1. **连接管理** — 建立与 IM 平台的长连接
-2. **消息接收** — 接收用户消息并解析为统一格式
-3. **消息发送** — 发送/回复/更新消息
-
-可参考 `src/feishu/` 目录的实现。
+```powershell
+npm run dev      # tsx watch
+npm run build    # tsc + postbuild
+node scripts/test-feishu-adapt.mjs   # 需先 build
+```
 
 ## 常见问题
 
-### cursor-agent 命令找不到？
+### Windows：Agent 只收到「飞书回复」、没有我的任务？
 
-确保 Cursor 已安装，然后检查：
+1. 在 `config.env` 配置 `CURSOR_AGENT_NODE` 与 `CURSOR_AGENT_INDEX`（见 `.env.example` 注释）
+2. 保持 `FEISHU_AGENT_HINT=false` 直至确认正常
+3. 飞书发 `/new` 清会话后重试
+4. 看日志里 `传给 Agent 的 prompt` 是否包含你的任务全文
 
-```bash
-# macOS / Linux
-ls ~/.local/bin/cursor-agent
+### cursor-agent 找不到？
 
-# 或在配置中手动指定路径
-# CURSOR_AGENT_PATH=/path/to/cursor-agent
+```powershell
+# 常见路径
+dir $env:LOCALAPPDATA\cursor-agent\agent.cmd
 ```
 
-### 飞书收不到消息？
+或在 `config.env` 设置 `CURSOR_AGENT_PATH`。
 
-1. 确认应用已发布（不是草稿状态）
-2. 确认已添加 `im.message.receive_v1` 事件订阅
-3. 确认事件接收方式选的是「长连接」而不是 HTTP
-4. 确认机器人已被添加到对话中
+### 飞书收不到消息 / 机器人无反应？
 
-### 任务超时？
+- 应用已发布；事件为**长连接**；已订阅 `im.message.receive_v1`
+- 机器人已加入对话；`ALLOWED_USER_IDS` 与发送者一致（或重新配对）
+- 本机 `npm run dev` 进程在跑，日志有「已就绪，等待消息」
 
-默认超时 10 分钟，可在配置中调整：
+### 和 npm 版 `cursor-remote` 的关系？
 
-```env
-TASK_TIMEOUT=1200000  # 20 分钟
+- **npm 包**：上游维护，一条命令全局安装
+- **本 GitHub 仓库**：你的分叉，需 clone + 本地运行，功能更新
+
+### 后台常驻
+
+```powershell
+# 示例：pm2
+pm2 start npm --name cursor-remote -- run start
 ```
 
-### 如何后台常驻运行？
+## 上游与许可
 
-```bash
-# 使用 nohup
-nohup cursor-remote start &
-
-# 或使用 pm2
-pm2 start cursor-remote -- start
-```
-
-## License
-
-MIT
+- 上游：[zhoulei-source/cursor-remote](https://github.com/zhoulei-source/cursor-remote)
+- 本分叉：[dure741/cursor-remote](https://github.com/dure741/cursor-remote)
+- License: MIT

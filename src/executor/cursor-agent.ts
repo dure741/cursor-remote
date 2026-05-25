@@ -1,8 +1,12 @@
-import { spawn, type ChildProcess } from 'child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
+import { existsSync } from 'fs';
+import { platform } from 'os';
+import { extname, resolve } from 'path';
 import type { ICursorConfig } from '../config.js';
 import type { ITask } from '../task/types.js';
 import { getLogger } from '../utils/logger.js';
-import { extractChangedFiles } from './stream-parser.js';
+import { buildAgentArgs } from '../orchestrator/agent-args.js';
+import { extractChangedFiles, extractFilesFromToolEvent } from './stream-parser.js';
 
 /** Cursor Agent 执行器的输出回调 */
 export interface IExecutorCallbacks {
@@ -20,6 +24,34 @@ export interface IExecuteResult {
 interface IActiveProcess {
   child: ChildProcess;
   taskId: string;
+}
+
+function needsAgentShell(agentPath: string): boolean {
+  if (platform() !== 'win32') return false;
+  const ext = extname(agentPath).toLowerCase();
+  return ext === '.cmd' || ext === '.bat';
+}
+
+/** Windows：优先 node.exe + index.js，避免 agent.cmd + shell 拆坏 prompt 参数 */
+function resolveAgentLaunch(config: ICursorConfig): {
+  executable: string;
+  prefixArgs: string[];
+  shell: boolean;
+} {
+  const nodePath = process.env['CURSOR_AGENT_NODE'];
+  const indexPath = process.env['CURSOR_AGENT_INDEX'];
+  if (nodePath && indexPath) {
+    const node = resolve(nodePath);
+    const index = resolve(indexPath);
+    if (existsSync(node) && existsSync(index)) {
+      return { executable: node, prefixArgs: [index], shell: false };
+    }
+  }
+  return {
+    executable: config.agentPath,
+    prefixArgs: [],
+    shell: needsAgentShell(config.agentPath),
+  };
 }
 
 /**
@@ -48,11 +80,12 @@ export class CursorAgentExecutor {
   ): Promise<IExecuteResult> {
     const logger = getLogger();
 
+    const wrappedPreview = task.prompt.slice(0, 80);
     logger.info(
       {
         taskId: task.taskId,
         projectPath: task.projectPath,
-        prompt: task.prompt.slice(0, 100),
+        prompt: wrappedPreview,
         resume: resumeSessionId ?? 'new session',
       },
       '启动 Cursor Agent'
@@ -80,31 +113,49 @@ export class CursorAgentExecutor {
       }, this.config.taskTimeout);
 
       try {
-        // 构建参数
-        const args = [
-          '-p',
-          '--output-format', 'stream-json',
-          '--stream-partial-output',
-          '--force',
-          '--trust',
-          '--workspace', task.projectPath,
-        ];
+        const mcpApproved = task.mcpApproved ?? this.config.mcpSkipConfirm;
+        const { args, agentPrompt } = buildAgentArgs({
+          task,
+          config: this.config,
+          resumeSessionId,
+          mcpApproved,
+        });
 
-        // 恢复会话
-        if (resumeSessionId) {
-          args.push('--resume', resumeSessionId);
-        }
+        logger.info(
+          {
+            taskId: task.taskId,
+            promptLen: agentPrompt.length,
+            agentPromptPreview: agentPrompt.slice(0, 160),
+          },
+          '传给 Agent 的 prompt'
+        );
+        logger.debug(
+          {
+            agentPath: this.config.agentPath,
+            args: args.slice(0, -1),
+            resume: !!resumeSessionId,
+          },
+          '启动参数'
+        );
 
-        // prompt 放最后
-        args.push(task.prompt);
+        const launch = resolveAgentLaunch(this.config);
+        logger.info(
+          {
+            executable: launch.executable,
+            viaNode: launch.prefixArgs.length > 0,
+            shell: launch.shell,
+          },
+          'Agent 启动方式'
+        );
 
-        logger.debug({ agentPath: this.config.agentPath, args, resume: !!resumeSessionId }, '启动参数');
-
-        const child = spawn(this.config.agentPath, args, {
+        const spawnOpts: SpawnOptions = {
           cwd: task.projectPath,
           env: { ...process.env },
           stdio: ['pipe', 'pipe', 'pipe'],
-        });
+          shell: launch.shell,
+        };
+
+        const child = spawn(launch.executable, [...launch.prefixArgs, ...args], spawnOpts);
 
         this.activeProcess = { child, taskId: task.taskId };
         logger.debug({ pid: child.pid, taskId: task.taskId }, '子进程已启动');
@@ -133,6 +184,12 @@ export class CursorAgentExecutor {
               const eventType = event['type'] as string | undefined;
               if (eventType && eventType !== 'assistant') {
                 currentTurnAccum = '';
+              }
+
+              const toolFiles = extractFilesFromToolEvent(event);
+              if (toolFiles.length > 0) {
+                const merged = new Set([...(task.changedFiles ?? []), ...toolFiles]);
+                task.changedFiles = [...merged];
               }
 
               const text = this.extractText(event);
