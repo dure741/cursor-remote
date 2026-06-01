@@ -2,12 +2,30 @@ import { homedir } from 'os';
 import { getLogger } from '../utils/logger.js';
 import type { AgentMode } from '../config.js';
 
+export type IMessageResourceType = 'image' | 'file';
+
+export interface IInboundAttachment {
+  kind: IMessageResourceType;
+  localPath: string;
+  feishuKey?: string;
+  fileName?: string;
+  sizeBytes?: number;
+}
+
 export interface IParsedMessage {
   messageId: string;
   chatId: string;
   chatType: string;
   senderId: string;
+  messageType: string;
   text: string;
+  /** 待下载的资源（parse 阶段） */
+  pendingResources: Array<{
+    type: IMessageResourceType;
+    fileKey: string;
+    fileName?: string;
+  }>;
+  attachments: IInboundAttachment[];
   raw: unknown;
 }
 
@@ -19,6 +37,8 @@ export interface IParsedCommand {
     | 'help'
     | 'new'
     | 'mcp_revoke'
+    | 'ping'
+    | 'project'
     | 'unknown';
   projectPath?: string;
   prompt?: string;
@@ -27,7 +47,19 @@ export interface IParsedCommand {
   model?: string;
 }
 
-export function parseMessageEvent(data: Record<string, unknown>): IParsedMessage | null {
+export interface IMessageEnvelope {
+  messageId: string;
+  chatId: string;
+  chatType: string;
+  senderId: string;
+  messageType: string;
+  text: string;
+  pendingResources: IParsedMessage['pendingResources'];
+  raw: unknown;
+}
+
+/** 解析飞书事件为信封（不下载资源） */
+export function parseMessageEnvelope(data: Record<string, unknown>): IMessageEnvelope | null {
   const logger = getLogger();
 
   try {
@@ -39,37 +71,140 @@ export function parseMessageEvent(data: Record<string, unknown>): IParsedMessage
       return null;
     }
 
-    const messageType = message['message_type'] as string;
-    if (messageType !== 'text') {
-      logger.debug({ messageType }, '忽略非文本消息');
-      return null;
-    }
+    const messageType = (message['message_type'] as string) ?? 'unknown';
+    const messageId = message['message_id'] as string;
+    const chatId = message['chat_id'] as string;
+    const chatType = message['chat_type'] as string;
+    const contentStr = (message['content'] as string) ?? '';
 
-    const contentStr = message['content'] as string;
+    const senderInfo = sender?.['sender_id'] as Record<string, string> | undefined;
+    const senderId = senderInfo?.['open_id'] ?? 'unknown';
+
     let text = '';
-    try {
-      const content = JSON.parse(contentStr) as Record<string, string>;
-      text = content['text'] ?? '';
-    } catch {
-      text = contentStr ?? '';
+    const pendingResources: IMessageEnvelope['pendingResources'] = [];
+
+    if (messageType === 'text') {
+      text = parseTextContent(contentStr);
+    } else if (messageType === 'image') {
+      const img = parseJsonContent(contentStr);
+      const key = img['image_key'] as string | undefined;
+      if (key) pendingResources.push({ type: 'image', fileKey: key });
+    } else if (messageType === 'file') {
+      const file = parseJsonContent(contentStr);
+      const key = file['file_key'] as string | undefined;
+      const fileName = file['file_name'] as string | undefined;
+      if (key) pendingResources.push({ type: 'file', fileKey: key, fileName });
+    } else if (messageType === 'post') {
+      const post = parsePostContent(contentStr, pendingResources);
+      text = post.text;
+    } else {
+      return null;
     }
 
     text = text.replace(/@_user_\d+/g, '').trim();
 
-    const senderInfo = sender?.['sender_id'] as Record<string, string> | undefined;
-
     return {
-      messageId: message['message_id'] as string,
-      chatId: message['chat_id'] as string,
-      chatType: message['chat_type'] as string,
-      senderId: senderInfo?.['open_id'] ?? 'unknown',
+      messageId,
+      chatId,
+      chatType,
+      senderId,
+      messageType,
       text,
+      pendingResources,
       raw: data,
     };
   } catch (err) {
     logger.error({ err, data }, '解析消息事件失败');
     return null;
   }
+}
+
+export function envelopeToParsedMessage(
+  envelope: IMessageEnvelope,
+  attachments: IInboundAttachment[]
+): IParsedMessage {
+  return {
+    messageId: envelope.messageId,
+    chatId: envelope.chatId,
+    chatType: envelope.chatType,
+    senderId: envelope.senderId,
+    messageType: envelope.messageType,
+    text: envelope.text,
+    pendingResources: [],
+    attachments,
+    raw: envelope.raw,
+  };
+}
+
+export const DEFAULT_IMAGE_ONLY_PROMPT =
+  '用户通过飞书发送了图片（无文字说明）。请查看下方附件路径中的图片，结合上下文完成用户可能的需求；若无法识别意图，请简要说明图片内容并询问下一步。';
+
+export function buildPromptWithAttachments(
+  text: string,
+  attachments: IInboundAttachment[]
+): string {
+  const userText = text.trim();
+  const paths = attachments.map((a) => a.localPath);
+  const pathBlock = paths.map((p) => `- ${p}`).join('\n');
+
+  if (!userText && attachments.length > 0) {
+    return `${DEFAULT_IMAGE_ONLY_PROMPT}\n\n附件路径:\n${pathBlock}`;
+  }
+
+  if (attachments.length === 0) return userText;
+
+  return `${userText}\n\n[飞书附件]\n${pathBlock}`;
+}
+
+function parseTextContent(contentStr: string): string {
+  try {
+    const content = JSON.parse(contentStr) as Record<string, string>;
+    return content['text'] ?? '';
+  } catch {
+    return contentStr ?? '';
+  }
+}
+
+function parseJsonContent(contentStr: string): Record<string, unknown> {
+  try {
+    return JSON.parse(contentStr) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+function parsePostContent(
+  contentStr: string,
+  pendingResources: IMessageEnvelope['pendingResources']
+): { text: string } {
+  const parts: string[] = [];
+  try {
+    const post = JSON.parse(contentStr) as {
+      title?: string;
+      content?: Array<Array<Record<string, unknown>>>;
+    };
+    if (post.title) parts.push(post.title);
+
+    for (const row of post.content ?? []) {
+      for (const el of row) {
+        const tag = el['tag'] as string | undefined;
+        if (tag === 'text') {
+          const t = el['text'] as string | undefined;
+          if (t) parts.push(t);
+        } else if (tag === 'a') {
+          const t = el['text'] as string | undefined;
+          const href = el['href'] as string | undefined;
+          if (t) parts.push(href ? `${t} (${href})` : t);
+        } else if (tag === 'img') {
+          const key = el['image_key'] as string | undefined;
+          if (key) pendingResources.push({ type: 'image', fileKey: key });
+        }
+      }
+    }
+  } catch {
+    return { text: contentStr };
+  }
+  return { text: parts.join('\n').trim() };
 }
 
 export function parseCommand(text: string): IParsedCommand {
@@ -79,12 +214,31 @@ export function parseCommand(text: string): IParsedCommand {
     return { type: 'help' };
   }
 
+  if (trimmed === '/ping') {
+    return { type: 'ping' };
+  }
+
   if (trimmed === '/new' || trimmed === '新会话' || trimmed === '重置') {
     return { type: 'new' };
   }
 
   if (trimmed === '/mcp-revoke' || trimmed === '/撤销扩展确认') {
     return { type: 'mcp_revoke' };
+  }
+
+  const projectListMatch = trimmed.match(/^\/(?:project|项目)\s*$/);
+  if (projectListMatch) {
+    return { type: 'project' };
+  }
+
+  const projectSetMatch = trimmed.match(/^\/(?:project|项目)\s+(\w+)\s*$/);
+  if (projectSetMatch) {
+    return { type: 'project', projectPath: `@${projectSetMatch[1]}` };
+  }
+
+  const switchMatch = trimmed.match(/^(?:切换到|切换|用)\s*(\w+)\s*(?:项目)?\s*$/);
+  if (switchMatch) {
+    return { type: 'project', projectPath: `@${switchMatch[1]}` };
   }
 
   const statusMatch = trimmed.match(/^\/status\s*(task-\S+)?$/);
@@ -145,6 +299,7 @@ export function getHelpMessage(): string {
     '🤖 Cursor Agent 飞书助手',
     '',
     '直接发消息即可对话（全能模式：可改代码、跑命令）。',
+    '支持发送图片、文件、富文本 post；纯图也会触发任务。',
     '首次使用会请你确认是否启用扩展能力（记忆、代码图谱等）。',
     '',
     '指令:',
@@ -153,8 +308,10 @@ export function getHelpMessage(): string {
     '• /ask 描述 — 只问答',
     '• /model 模型名 描述 — 指定模型',
     '• @别名 描述 — 切换项目（PROJECT_ALIASES）',
+    '• /project — 列出别名；/project 别名 — 绑定当前会话项目',
     '• /run [路径] 描述 — 指定目录',
     '• /status — 会话与任务状态',
+    '• /ping — 桥接健康检查',
     '• /cancel task-xxx — 取消任务',
     '• /mcp-revoke — 撤销扩展确认（下次再确认）',
     '• /help — 本帮助',

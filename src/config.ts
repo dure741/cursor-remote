@@ -48,6 +48,18 @@ function optionalEnvBool(key: string, defaultValue: boolean): boolean {
 export interface IFeishuConfig {
   appId: string;
   appSecret: string;
+  /** 入站附件保存目录 */
+  inboundDir: string;
+  /** 单附件最大字节 */
+  maxAttachmentBytes: number;
+  /** 允许的入站类型 */
+  allowedInbound: Set<'image' | 'file' | 'post' | 'text'>;
+  /** WS 重连最大退避毫秒 */
+  wsReconnectMaxDelayMs: number;
+  /** 完成态是否尝试回传 workspace 内图片 */
+  replyImages: boolean;
+  /** 最多回传图片张数 */
+  replyImagesMax: number;
 }
 
 export type AgentMode = '' | 'plan' | 'ask';
@@ -111,6 +123,12 @@ export interface ILogConfig {
 
 export interface ISecurityConfig {
   allowedUserIds: string[];
+  /** 未授权用户是否回复提示 */
+  replyOnUnauthorized: boolean;
+}
+
+export interface IBridgeMeta {
+  version: string;
 }
 
 export interface IAppConfig {
@@ -119,6 +137,31 @@ export interface IAppConfig {
   stream: IStreamConfig;
   log: ILogConfig;
   security: ISecurityConfig;
+  bridge: IBridgeMeta;
+}
+
+function parseAllowedInbound(raw: string): Set<'image' | 'file' | 'post' | 'text'> {
+  const allowed = new Set<'image' | 'file' | 'post' | 'text'>();
+  const parts = raw.split(',').map((s) => s.trim().toLowerCase());
+  if (parts.length === 0 || parts.includes('all')) {
+    allowed.add('text');
+    allowed.add('image');
+    allowed.add('file');
+    allowed.add('post');
+    return allowed;
+  }
+  for (const p of parts) {
+    if (p === 'image' || p === 'file' || p === 'post' || p === 'text') {
+      allowed.add(p);
+    }
+  }
+  if (allowed.size === 0) {
+    allowed.add('text');
+    allowed.add('image');
+    allowed.add('file');
+    allowed.add('post');
+  }
+  return allowed;
 }
 
 function resolveCursorAgentPath(): string {
@@ -166,10 +209,18 @@ export function loadConfig(): IAppConfig {
   const sandbox: SandboxMode =
     sandboxRaw === 'enabled' || sandboxRaw === 'disabled' ? sandboxRaw : '';
 
+  const maxMb = optionalEnvNumber('FEISHU_MAX_ATTACHMENT_MB', 10);
+
   const config: IAppConfig = {
     feishu: {
       appId: requireEnv('FEISHU_APP_ID'),
       appSecret: requireEnv('FEISHU_APP_SECRET'),
+      inboundDir: optionalEnv('FEISHU_INBOUND_DIR', join(homedir(), '.cursor-remote', 'inbound')),
+      maxAttachmentBytes: maxMb * 1024 * 1024,
+      allowedInbound: parseAllowedInbound(optionalEnv('FEISHU_ALLOWED_INBOUND', 'image,file,post,text')),
+      wsReconnectMaxDelayMs: optionalEnvNumber('WS_RECONNECT_MAX_DELAY_MS', 30_000),
+      replyImages: optionalEnvBool('FEISHU_REPLY_IMAGES', false),
+      replyImagesMax: optionalEnvNumber('FEISHU_REPLY_IMAGES_MAX', 3),
     },
     cursor: {
       agentPath: resolveCursorAgentPath(),
@@ -206,6 +257,10 @@ export function loadConfig(): IAppConfig {
         .split(',')
         .map((id) => id.trim())
         .filter(Boolean),
+      replyOnUnauthorized: optionalEnvBool('REPLY_ON_UNAUTHORIZED', false),
+    },
+    bridge: {
+      version: '1.2.0-bridge',
     },
   };
 

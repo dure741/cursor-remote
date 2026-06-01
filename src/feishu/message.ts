@@ -54,6 +54,10 @@ export class FeishuMessenger {
     return this.reply(messageId, 'text', JSON.stringify({ text }));
   }
 
+  async replyImage(messageId: string, imageKey: string): Promise<string | undefined> {
+    return this.reply(messageId, 'image', JSON.stringify({ image_key: imageKey }));
+  }
+
   /** 流式：text 消息（走 adapt，仍可能含管道符表格） */
   async updateStreamPreview(messageId: string, markdown: string, maxLen: number): Promise<void> {
     const body = adaptForFeishu(markdown);

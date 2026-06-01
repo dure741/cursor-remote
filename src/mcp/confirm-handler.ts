@@ -9,6 +9,7 @@ export interface IPendingRun {
   source: ITaskSource;
   projectPath: string;
   prompt: string;
+  attachments?: string[];
   agentMode?: '' | 'plan' | 'ask';
   model?: string;
 }

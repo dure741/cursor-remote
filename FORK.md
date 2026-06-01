@@ -38,7 +38,15 @@
 
 - Windows、`agent.cmd`、`--approve-mcps`、飞书扩展确认
 - 多 `chatId` 队列、会话持久化
-- `/plan`、`/ask`、`@别名` 等
+- `/plan`、`/ask`、`@别名`、`/project`、`/ping` 等
+- 入站图片/文件/post（`im.messageResource` 下载 → prompt）
+- WS 连接失败指数退避重试；`npm test` 冒烟
+
+## 自测
+
+```powershell
+npm test
+```
 
 ## 启动
 

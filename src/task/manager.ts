@@ -8,6 +8,7 @@ export interface ICreateTaskOptions {
   agentMode?: AgentMode;
   model?: string;
   mcpApproved?: boolean;
+  attachments?: string[];
 }
 
 /** 任务管理器 — 按飞书 chatId 分队列 */
@@ -57,6 +58,7 @@ export class TaskManager {
       agentMode: options?.agentMode,
       model: options?.model,
       mcpApproved: options?.mcpApproved,
+      attachments: options?.attachments,
     };
 
     this.tasks.set(taskId, task);
@@ -79,6 +81,17 @@ export class TaskManager {
   getRecentTask(): ITask | undefined {
     let latest: ITask | undefined;
     for (const task of this.tasks.values()) {
+      if (!latest || task.createdAt > latest.createdAt) {
+        latest = task;
+      }
+    }
+    return latest;
+  }
+
+  getRecentTaskForChat(chatId: string): ITask | undefined {
+    let latest: ITask | undefined;
+    for (const task of this.tasks.values()) {
+      if (task.source.chatId !== chatId) continue;
       if (!latest || task.createdAt > latest.createdAt) {
         latest = task;
       }

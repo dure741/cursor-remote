@@ -96,7 +96,7 @@ cursor-remote start
 2. 启用「机器人」
 3. **事件与回调** → 接收方式：**使用长连接接收事件**
 4. 订阅事件：`im.message.receive_v1`
-5. 权限（至少）：`im:message`、`im:message:send_as_bot`、`im:chat`；使用交互卡片时按开放平台提示开通消息相关权限
+5. 权限（至少）：`im:message`、`im:message:send_as_bot`、`im:chat`、**`im:resource`（下载图片/文件）**；使用交互卡片时按开放平台提示开通消息相关权限
 6. 发布应用，获取 **App ID** / **App Secret** 写入 `config.env`
 7. 把机器人拉进需要使用的群聊或单聊
 
@@ -104,11 +104,12 @@ cursor-remote start
 
 ### 直接发消息（最常用）
 
-任意中文任务，默认在 `DEFAULT_PROJECT_PATH` 下执行，并尽量保持同一会话上下文（`/new` 可重置）。
+任意中文任务，默认在 `DEFAULT_PROJECT_PATH` 下执行，并尽量保持同一会话上下文（`/new` 可重置）。支持发送**图片**、**文件**、**富文本 post**（纯图也会触发任务，附件会下载到 `~/.cursor-remote/inbound/` 并写入 Agent prompt）。
 
 ```
 重构一下登录表单校验
 列出 src 目录结构
+（也可直接发截图或文件）
 ```
 
 ### 指令一览
@@ -123,7 +124,9 @@ cursor-remote start
 | `/ask 描述` | 只问答 |
 | `/model 模型名 描述` | 指定模型 |
 | `/new` | 新会话（清除 Agent 上下文） |
-| `/status` | 会话与最近任务 |
+| `/project` | 列出项目别名；`/project 别名` 绑定当前会话默认目录 |
+| `/ping` | 桥接健康检查（版本、WS、当前项目） |
+| `/status` | 会话与本 chat 最近任务 |
 | `/cancel task-xxx` | 取消任务 |
 | `/mcp-revoke` | 撤销 MCP 确认（下次任务再询问） |
 | `/help` | 帮助 |

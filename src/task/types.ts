@@ -25,6 +25,8 @@ export interface ITask {
   projectPath: string;
   /** 用户的自然语言 prompt */
   prompt: string;
+  /** 飞书入站附件本地路径 */
+  attachments?: string[];
   /** 任务级模式覆盖 */
   agentMode?: AgentMode;
   /** 任务级模型覆盖 */

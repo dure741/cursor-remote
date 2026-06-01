@@ -1,20 +1,40 @@
+import type { Client } from '@larksuiteoapi/node-sdk';
 import type { FeishuMessenger } from '../feishu/message.js';
 import { adaptForFeishu, splitForFeishuCards } from '../feishu/feishu-adapt.js';
+import { FeishuMediaDownloader, uploadFeishuImage } from '../feishu/media.js';
 import type { IStreamConfig } from '../config.js';
 import type { ITask } from '../task/types.js';
 import { truncateOutput } from './stream-parser.js';
 import { getLogger } from '../utils/logger.js';
+import { existsSync } from 'fs';
+import { isAbsolute, resolve } from 'path';
+
+export interface IStreamReporterOptions {
+  replyImages?: boolean;
+  replyImagesMax?: number;
+  feishuClient?: Client;
+}
 
 export class StreamReporter {
   private messenger: FeishuMessenger;
   private streamConfig: IStreamConfig;
+  private replyImages: boolean;
+  private replyImagesMax: number;
+  private feishuClient?: Client;
   private timers = new Map<string, ReturnType<typeof setInterval>>();
   private lastPushedLength = new Map<string, number>();
   private updateInFlight = new Map<string, boolean>();
 
-  constructor(messenger: FeishuMessenger, streamConfig: IStreamConfig) {
+  constructor(
+    messenger: FeishuMessenger,
+    streamConfig: IStreamConfig,
+    options?: IStreamReporterOptions
+  ) {
     this.messenger = messenger;
     this.streamConfig = streamConfig;
+    this.replyImages = options?.replyImages ?? false;
+    this.replyImagesMax = options?.replyImagesMax ?? 3;
+    this.feishuClient = options?.feishuClient;
   }
 
   async onTaskStart(task: ITask): Promise<void> {
@@ -122,6 +142,7 @@ export class StreamReporter {
             : '✅ 任务完成（结果见上一条卡片消息）';
         await this.messenger.updateMessage(task.statusMessageId, hint);
       }
+      await this.maybeReplyImages(task);
       return;
     }
 
@@ -135,6 +156,48 @@ export class StreamReporter {
       }
     }
     await this.messenger.replyAgentResult(task.source.messageId, adapted, '任务结果');
+    await this.maybeReplyImages(task);
+  }
+
+  private async maybeReplyImages(task: ITask): Promise<void> {
+    if (!this.replyImages || !this.feishuClient) return;
+
+    const paths = this.collectImagePaths(task).slice(0, this.replyImagesMax);
+    if (paths.length === 0) return;
+
+    const logger = getLogger();
+    let targetId = task.source.messageId;
+    for (const p of paths) {
+      try {
+        const key = await uploadFeishuImage(this.feishuClient, p);
+        const replyId = await this.messenger.replyImage(targetId, key);
+        if (replyId) targetId = replyId;
+      } catch (err) {
+        logger.warn({ err, path: p }, '回传图片失败');
+      }
+    }
+  }
+
+  private collectImagePaths(task: ITask): string[] {
+    const found = new Set<string>();
+    const root = task.projectPath;
+
+    const add = (p: string) => {
+      const full = isAbsolute(p) ? p : resolve(root, p);
+      if (existsSync(full) && FeishuMediaDownloader.isImagePath(full)) {
+        found.add(full);
+      }
+    };
+
+    for (const f of task.changedFiles) add(f);
+
+    const re = /(?:^|\s)([^\s'"]+\.(?:png|jpe?g|gif|webp|bmp))/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(task.output)) !== null) {
+      add(m[1]!);
+    }
+
+    return [...found];
   }
 
   private startPeriodicPush(task: ITask): void {

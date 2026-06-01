@@ -6,6 +6,30 @@ import { platform } from 'os';
 export const DEFAULT_FEISHU_HINT =
   '[飞书回复] 简洁分段；避免 Mermaid/HTML/LaTeX；表格用标准 Markdown 表格；代码用 fenced block；约 3000 字内。';
 
+/** 历史多行 hint 被截断后 Agent 只剩第一行 */
+const HINT_ONLY_MARKERS = ['[飞书回复约束]', '[飞书回复]'] as const;
+
+/** 将多行/含 --- 的自定义 hint 压成单行，避免 Windows argv 截断 */
+export function collapseFeishuHint(hint: string): string {
+  return hint
+    .replace(/\r?\n/g, ' ')
+    .replace(/\s*---+\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** 用户任务是否为空或仅为飞书格式前缀（传参截断或误发） */
+export function isHintOnlyUserPrompt(prompt: string): boolean {
+  const t = prompt.trim();
+  if (!t) return true;
+  if (HINT_ONLY_MARKERS.some((m) => t === m)) return true;
+  if (t.startsWith('[飞书回复约束]') && t.length <= 40 && !/[？?]/.test(t)) return true;
+  return false;
+}
+
+export const FEISHU_HINT_ONLY_REPLY =
+  '未收到你的具体任务（可能只有格式前缀）。请发 /new 清会话后，直接写要做的事，例如：列出 src 目录。若仍异常，在 config.env 设 FEISHU_AGENT_HINT=false 并重启服务。';
+
 export const MAX_TABLES_PER_CARD = 5;
 export const MAX_TABLE_COLUMNS = 50;
 
@@ -29,9 +53,10 @@ export function wrapPromptForFeishu(
   const user = prompt.trim();
   if (!enabled) return toAgentArgvPrompt(user);
 
-  const hint = (customHint?.trim() || DEFAULT_FEISHU_HINT).trim();
+  const hint = collapseFeishuHint(customHint?.trim() || DEFAULT_FEISHU_HINT);
+  if (!user) return '';
   // 用户任务放前面；禁止用 " --- "（Windows shell 会拆成独立参数，触发 unknown option '---'）
-  const combined = user ? `${user}（飞书格式：${hint}）` : hint;
+  const combined = `${user}（飞书格式：${hint}）`;
   return toAgentArgvPrompt(combined);
 }
 

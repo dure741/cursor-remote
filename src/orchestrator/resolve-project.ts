@@ -14,9 +14,10 @@ export interface IResolvedProject {
  */
 export function resolveProjectPath(
   raw: string | undefined,
-  config: ICursorConfig
+  config: ICursorConfig,
+  chatDefaultPath?: string
 ): IResolvedProject {
-  const fallback = config.defaultProjectPath;
+  const fallback = chatDefaultPath ?? config.defaultProjectPath;
 
   if (!raw || !raw.trim()) {
     return { projectPath: fallback };

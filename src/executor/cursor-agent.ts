@@ -11,8 +11,6 @@ import { extractChangedFiles, extractFilesFromToolEvent } from './stream-parser.
 /** Cursor Agent 执行器的输出回调 */
 export interface IExecutorCallbacks {
   onOutput: (task: ITask, chunk: string) => Promise<void>;
-  onComplete: (task: ITask) => Promise<void>;
-  onError: (task: ITask, error: Error) => Promise<void>;
 }
 
 /** 执行结果，包含 session_id 用于会话恢复 */
