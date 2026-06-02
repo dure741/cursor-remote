@@ -1,7 +1,7 @@
 {
-  "name": "cursor-remote",
-  "version": "1.1.2",
-  "description": "通过 IM 远程控制本地 Cursor Agent — 在聊天中发消息即可让 AI 帮你写代码",
+  "name": "@durui/cursor-remote",
+  "version": "1.2.0",
+  "description": "飞书 ↔ 本机 Cursor Agent 桥接：多模态入站、SDK 卡片、MCP 确认、会话与项目绑定",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
@@ -39,7 +39,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/zhoulei-source/cursor-remote"
+    "url": "https://github.com/dure741/cursor-remote.git"
+  },
+  "homepage": "https://github.com/dure741/cursor-remote#readme",
+  "bugs": "https://github.com/dure741/cursor-remote/issues",
+  "publishConfig": {
+    "access": "public"
   },
   "engines": {
     "node": ">=18.0.0"

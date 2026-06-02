@@ -4,7 +4,7 @@
 
 > **本仓库说明**  
 > 这是基于 [zhoulei-source/cursor-remote](https://github.com/zhoulei-source/cursor-remote) v1.1.2 的增强分叉，维护者：[dure741/cursor-remote](https://github.com/dure741/cursor-remote)。  
-> npm 上的 [`cursor-remote`](https://www.npmjs.com/package/cursor-remote) 仍为上游包；使用本分叉请 **从 GitHub 克隆后本地运行**（见下方「从源码运行」）。  
+> npm 包：**[`@durui/cursor-remote`](https://www.npmjs.com/package/@durui/cursor-remote)**（本分叉）。上游无作用域包 [`cursor-remote`](https://www.npmjs.com/package/cursor-remote) 仍为 zhoulei-source 维护。  
 > 分叉特性摘要见 [FORK.md](./FORK.md)。
 
 ```
@@ -70,7 +70,7 @@ npm run dev
 ### 方式 B：npm 全局安装（上游包）
 
 ```bash
-npm i -g cursor-remote
+npm i -g @durui/cursor-remote
 cursor-remote init
 cursor-remote start
 ```
@@ -217,10 +217,10 @@ dir $env:LOCALAPPDATA\cursor-agent\agent.cmd
 - 机器人已加入对话；`ALLOWED_USER_IDS` 与发送者一致（或重新配对）
 - 本机 `npm run dev` 进程在跑，日志有「已就绪，等待消息」
 
-### 和 npm 版 `cursor-remote` 的关系？
+### 和上游 npm 包 `cursor-remote` 的关系？
 
-- **npm 包**：上游维护，一条命令全局安装
-- **本 GitHub 仓库**：你的分叉，需 clone + 本地运行，功能更新
+- **`cursor-remote`**（无作用域）：上游 [zhoulei-source](https://www.npmjs.com/package/cursor-remote)
+- **`@durui/cursor-remote`**：本仓库发布，含多模态入站、`/project`、`/ping` 等增强
 
 ### 后台常驻
 
