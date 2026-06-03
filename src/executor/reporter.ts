@@ -2,6 +2,12 @@ import type { Client } from '@larksuiteoapi/node-sdk';
 import type { FeishuMessenger } from '../feishu/message.js';
 import { adaptForFeishu, splitForFeishuCards } from '../feishu/feishu-adapt.js';
 import { FeishuMediaDownloader, uploadFeishuImage } from '../feishu/media.js';
+import {
+  buildFinalCardTitle,
+  buildFinalMetaBlock,
+  buildStreamPreviewText,
+} from '../feishu/stream-preview.js';
+import { formatTaskWorkspaceCompactLine } from '../session/workspace-display.js';
 import type { IStreamConfig } from '../config.js';
 import type { ITask } from '../task/types.js';
 import { truncateOutput } from './stream-parser.js';
@@ -22,7 +28,7 @@ export class StreamReporter {
   private replyImagesMax: number;
   private feishuClient?: Client;
   private timers = new Map<string, ReturnType<typeof setInterval>>();
-  private lastPushedLength = new Map<string, number>();
+  private lastPreviewFingerprint = new Map<string, string>();
   private updateInFlight = new Map<string, boolean>();
 
   constructor(
@@ -40,16 +46,23 @@ export class StreamReporter {
   async onTaskStart(task: ITask): Promise<void> {
     const logger = getLogger();
     try {
-      const replyId = await this.messenger.replyText(task.source.messageId, '🤔 思考中...');
-      if (replyId) task.statusMessageId = replyId;
+      const text = buildStreamPreviewText(task, this.streamPreviewBodyMaxChars());
+      if (task.statusMessageId) {
+        await this.messenger.updateStreamPreviewText(task.statusMessageId, text);
+      } else {
+        const replyId = await this.messenger.replyText(task.source.messageId, text);
+        if (replyId) task.statusMessageId = replyId;
+      }
       this.startPeriodicPush(task);
-      logger.debug({ taskId: task.taskId, replyId }, '已回复初始消息');
+      logger.debug({ taskId: task.taskId, replyId: task.statusMessageId }, '任务开始，流式推送已启动');
     } catch (err) {
       logger.error({ err, taskId: task.taskId }, '回复初始消息失败');
     }
   }
 
-  async onOutput(_task: ITask, _chunk: string): Promise<void> {}
+  async onOutput(task: ITask, _chunk: string): Promise<void> {
+    await this.maybePushStreamPreview(task);
+  }
 
   async onTaskComplete(task: ITask): Promise<void> {
     const logger = getLogger();
@@ -80,9 +93,10 @@ export class StreamReporter {
     this.stopPeriodicPush(task.taskId);
     if (task.statusMessageId) {
       const duration = (task.finishedAt ?? Date.now()) - (task.startedAt ?? task.createdAt);
+      const ws = formatTaskWorkspaceCompactLine(task);
       await this.messenger.updateMessage(
         task.statusMessageId,
-        `⏹️ 已取消 (${(duration / 1000).toFixed(1)}s)`
+        `${ws}\n⏹️ 已取消 (${(duration / 1000).toFixed(1)}s)`
       );
     }
   }
@@ -94,7 +108,10 @@ export class StreamReporter {
       ? truncateOutput(adaptForFeishu(task.output), maxLen)
       : `❌ 执行失败: ${error.message}`;
     if (task.statusMessageId) {
-      await this.messenger.updateMessage(task.statusMessageId, `❌ ${errorText}`);
+      await this.messenger.updateMessage(
+        task.statusMessageId,
+        `${formatTaskWorkspaceCompactLine(task)}\n❌ ${errorText}`
+      );
     } else {
       await this.messenger.sendText(task.source.chatId, `❌ ${errorText}`);
     }
@@ -126,20 +143,26 @@ export class StreamReporter {
           chunkChars: display.cardChunkChars,
           maxCards: display.cardSplitMax,
         });
+        const cardTitle = buildFinalCardTitle(task);
         const parts = chunks.map((body, i) => ({
-          title: `任务结果 (${i + 1}/${chunks.length})`,
+          title: chunks.length > 1 ? `${cardTitle} (${i + 1}/${chunks.length})` : cardTitle,
           body,
         }));
         cardCount = await this.messenger.replyAgentResultSplit(task.source.messageId, parts);
       } else {
-        await this.messenger.replyAgentResult(task.source.messageId, adapted, '任务结果');
+        await this.messenger.replyAgentResult(
+          task.source.messageId,
+          adapted,
+          buildFinalCardTitle(task)
+        );
       }
 
       if (task.statusMessageId) {
+        const ws = formatTaskWorkspaceCompactLine(task);
         const hint =
           cardCount > 1
-            ? `✅ 任务完成（结果见上 ${cardCount} 条卡片消息）`
-            : '✅ 任务完成（结果见上一条卡片消息）';
+            ? `${ws}\n✅ 任务完成（结果见上 ${cardCount} 条卡片消息）`
+            : `${ws}\n✅ 任务完成（结果见上一条卡片消息）`;
         await this.messenger.updateMessage(task.statusMessageId, hint);
       }
       await this.maybeReplyImages(task);
@@ -149,13 +172,21 @@ export class StreamReporter {
     // md_post：可尝试更新同一条
     if (task.statusMessageId) {
       try {
-        await this.messenger.updateAgentResult(task.statusMessageId, adapted, '任务结果');
+        await this.messenger.updateAgentResult(
+          task.statusMessageId,
+          adapted,
+          buildFinalCardTitle(task)
+        );
         return;
       } catch {
         getLogger().warn({ taskId: task.taskId }, 'post 更新失败，改发新消息');
       }
     }
-    await this.messenger.replyAgentResult(task.source.messageId, adapted, '任务结果');
+    await this.messenger.replyAgentResult(
+      task.source.messageId,
+      adapted,
+      buildFinalCardTitle(task)
+    );
     await this.maybeReplyImages(task);
   }
 
@@ -200,27 +231,37 @@ export class StreamReporter {
     return [...found];
   }
 
-  private startPeriodicPush(task: ITask): void {
-    this.lastPushedLength.set(task.taskId, 0);
-    const timer = setInterval(async () => {
-      if (this.updateInFlight.get(task.taskId)) return;
-      const lastLen = this.lastPushedLength.get(task.taskId) ?? 0;
-      if (task.output.length === lastLen) return;
-      this.lastPushedLength.set(task.taskId, task.output.length);
-      if (!task.statusMessageId) return;
+  private streamPreviewBodyMaxChars(): number {
+    return Math.min(this.streamConfig.outputMaxLength, 1500);
+  }
 
-      this.updateInFlight.set(task.taskId, true);
-      try {
-        await this.messenger.updateStreamPreview(
-          task.statusMessageId,
-          task.output,
-          Math.min(this.streamConfig.outputMaxLength, 1500)
-        );
-      } catch (err) {
-        getLogger().error({ err, taskId: task.taskId }, '流式更新失败');
-      } finally {
-        this.updateInFlight.set(task.taskId, false);
-      }
+  private streamPreviewFingerprint(task: ITask): string {
+    return `${task.output.length}|${task.progressHint ?? ''}|${task.changedFiles.length}`;
+  }
+
+  private async maybePushStreamPreview(task: ITask): Promise<void> {
+    if (!task.statusMessageId) return;
+    if (this.updateInFlight.get(task.taskId)) return;
+
+    const fp = this.streamPreviewFingerprint(task);
+    if (this.lastPreviewFingerprint.get(task.taskId) === fp) return;
+
+    this.updateInFlight.set(task.taskId, true);
+    try {
+      const text = buildStreamPreviewText(task, this.streamPreviewBodyMaxChars());
+      await this.messenger.updateStreamPreviewText(task.statusMessageId, text);
+      this.lastPreviewFingerprint.set(task.taskId, fp);
+    } catch (err) {
+      getLogger().error({ err, taskId: task.taskId }, '流式更新失败');
+    } finally {
+      this.updateInFlight.set(task.taskId, false);
+    }
+  }
+
+  private startPeriodicPush(task: ITask): void {
+    this.lastPreviewFingerprint.delete(task.taskId);
+    const timer = setInterval(() => {
+      void this.maybePushStreamPreview(task);
     }, this.streamConfig.pushInterval);
     this.timers.set(task.taskId, timer);
   }
@@ -229,7 +270,7 @@ export class StreamReporter {
     const timer = this.timers.get(taskId);
     if (timer) clearInterval(timer);
     this.timers.delete(taskId);
-    this.lastPushedLength.delete(taskId);
+    this.lastPreviewFingerprint.delete(taskId);
     this.updateInFlight.delete(taskId);
   }
 
@@ -237,19 +278,13 @@ export class StreamReporter {
     const output = task.output
       ? truncateOutput(task.output, this.streamConfig.outputMaxLength)
       : '（无输出）';
-    const duration = (task.finishedAt ?? Date.now()) - (task.startedAt ?? task.createdAt);
-    const parts = [output];
-    if (task.changedFiles.length > 0) {
-      parts.push(`\n📝 修改文件: ${task.changedFiles.join(', ')}`);
-    }
-    parts.push(`\n✅ 完成 (${(duration / 1000).toFixed(1)}s)`);
-    return parts.join('');
+    return `${buildFinalMetaBlock(task)}\n\n${output}`;
   }
 
   cleanup(): void {
     for (const [, timer] of this.timers) clearInterval(timer);
     this.timers.clear();
-    this.lastPushedLength.clear();
+    this.lastPreviewFingerprint.clear();
     this.updateInFlight.clear();
   }
 }

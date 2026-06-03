@@ -16,6 +16,18 @@ import { ChatContextStore } from './session/chat-context.js';
 import { McpConfirmHandler } from './mcp/confirm-handler.js';
 import { resolveProjectPath } from './orchestrator/resolve-project.js';
 import { FEISHU_HINT_ONLY_REPLY, isHintOnlyUserPrompt } from './feishu/feishu-adapt.js';
+import { buildTaskAckLines, computeAheadCount } from './feishu/task-notify.js';
+import type { IResolvedProject } from './orchestrator/resolve-project.js';
+import {
+  classifyTaskWorkspace,
+  formatPwdMessage,
+  formatProjectListMessage,
+  formatProjectSwitchMessage,
+  getStickyWorkspace,
+  isWideDefaultPath,
+  formatWorkspaceAckLine,
+} from './session/workspace-display.js';
+import type { IEffectiveWorkspace } from './session/workspace-display.js';
 import { runStartupChecks } from './health/startup-check.js';
 
 async function main(): Promise<void> {
@@ -80,15 +92,76 @@ async function main(): Promise<void> {
     message: IParsedMessage,
     projectPath: string,
     prompt: string,
-    options?: { agentMode?: '' | 'plan' | 'ask'; model?: string }
+    options?: {
+      agentMode?: '' | 'plan' | 'ask';
+      model?: string;
+      resolved?: IResolvedProject;
+      workspace?: IEffectiveWorkspace;
+      stickyWorkspace?: IEffectiveWorkspace;
+    }
   ): Promise<void> {
     const mcpApproved = mcpConfirm.isApproved(message.chatId, config.cursor);
+    const resolved: IResolvedProject =
+      options?.resolved ?? {
+        projectPath,
+        alias: chatContext.get(message.chatId)?.alias,
+      };
 
-    const runningTaskId = taskManager.cancelChatTasks(message.chatId);
-    if (runningTaskId) {
-      getExecutor(message.chatId).killActive();
-      logger.info({ chatId: message.chatId, cancelledTaskId: runningTaskId }, '新消息到达，已终止旧任务');
+    const sticky =
+      options?.stickyWorkspace ??
+      getStickyWorkspace(message.chatId, config.cursor, chatContext);
+    const workspace =
+      options?.workspace ??
+      classifyTaskWorkspace(
+        message.chatId,
+        config.cursor,
+        chatContext,
+        undefined,
+        resolved
+      );
+
+    const policy = config.feishu.taskPolicy;
+    let cancelResult: ReturnType<typeof taskManager.cancelChatTasks> | undefined;
+
+    if (policy === 'preempt') {
+      cancelResult = taskManager.cancelChatTasks(message.chatId);
+      if (cancelResult.runningTaskId) {
+        getExecutor(message.chatId).killActive();
+        logger.info(
+          { chatId: message.chatId, cancelledTaskId: cancelResult.runningTaskId },
+          '新消息到达，已终止旧任务'
+        );
+      }
+    } else {
+      const pending = taskManager.getChatPendingCount(message.chatId);
+      if (pending >= config.feishu.queueMax) {
+        await messenger.replyText(
+          message.messageId,
+          `📋 队列已满（最多 ${config.feishu.queueMax} 条待执行），请稍后再试或使用 /cancel all 清空`
+        );
+        return;
+      }
     }
+
+    const queueState = taskManager.getChatQueueState(message.chatId);
+    const aheadCount = policy === 'queue' ? computeAheadCount(queueState) : undefined;
+
+    const ackLines = buildTaskAckLines({
+      policy,
+      cancel: cancelResult,
+      queueState,
+      aheadCount,
+      attachments: message.attachments,
+      messageType: message.messageType,
+      text: message.text,
+      resolved,
+      showProject: config.feishu.showProjectOnTask,
+      showFullProjectPath: config.feishu.showFullProjectPath,
+      workspace,
+      stickyWorkspace: workspace.scope === 'once' ? sticky : undefined,
+    });
+
+    const statusMessageId = await messenger.replyText(message.messageId, ackLines.join('\n'));
 
     await taskManager.createTask(
       {
@@ -103,6 +176,10 @@ async function main(): Promise<void> {
         agentMode: options?.agentMode,
         model: options?.model,
         mcpApproved,
+        attachments: message.attachments.map((a) => a.localPath),
+        initialStatusMessageId: statusMessageId || undefined,
+        workspaceScope: workspace.scope,
+        workspaceAlias: workspace.resolved.alias,
       }
     );
   }
@@ -239,16 +316,23 @@ async function main(): Promise<void> {
       }
 
       case 'ping': {
-        const ctx = chatContext.get(message.chatId);
+        const sticky = getStickyWorkspace(message.chatId, config.cursor, chatContext);
+        const q = taskManager.getChatQueueState(message.chatId);
+        const wsLine = formatWorkspaceAckLine(
+          sticky,
+          config.feishu.showFullProjectPath
+        );
         const lines = [
           `cursor-remote ${config.bridge.version}`,
-          `飞书 WS: ${feishuClient.isConnected() ? '已连接' : '未连接'}`,
-          `消息格式: ${config.stream.msgFormat}`,
-          `默认项目: ${config.cursor.defaultProjectPath}`,
-          ctx
-            ? `当前会话项目: ${ctx.alias ? `@${ctx.alias}` : ''} ${ctx.projectPath}`
-            : '当前会话项目: （使用默认）',
-          `队列待执行: ${taskManager.queueLength}`,
+          wsLine,
+          `飞书 WS: ${feishuClient.isConnected() ? '已连接' : '未连接/重连中'}`,
+          `任务策略: ${config.feishu.taskPolicy}`,
+          q.isRunning
+            ? `本会话队列: 1 个执行中${q.pendingCount > 0 ? `，${q.pendingCount} 个排队` : ''}`
+            : q.pendingCount > 0
+              ? `本会话队列: ${q.pendingCount} 个排队`
+              : '本会话队列: 空闲',
+          `全局待执行: ${taskManager.queueLength}`,
         ];
         await messenger.replyText(message.messageId, lines.join('\n'));
         break;
@@ -269,28 +353,43 @@ async function main(): Promise<void> {
         break;
       }
 
+      case 'pwd': {
+        await messenger.replyText(
+          message.messageId,
+          formatPwdMessage(
+            message.chatId,
+            config.cursor,
+            chatContext,
+            config.feishu.showFullProjectPath
+          )
+        );
+        break;
+      }
+
       case 'project': {
-        const aliases = config.cursor.projectAliases;
         if (!command.projectPath) {
-          const list =
-            Object.keys(aliases).length > 0
-              ? Object.entries(aliases)
-                  .map(([k, v]) => `• @${k} → ${v}`)
-                  .join('\n')
-              : '（未配置 PROJECT_ALIASES）';
-          const cur = chatContext.get(message.chatId);
           await messenger.replyText(
             message.messageId,
-            `项目别名:\n${list}\n\n当前绑定: ${cur?.projectPath ?? config.cursor.defaultProjectPath}`
+            formatProjectListMessage(
+              message.chatId,
+              config.cursor,
+              chatContext,
+              config.feishu.showFullProjectPath
+            )
           );
           break;
         }
         try {
+          const prev = chatContext.get(message.chatId);
           const resolved = resolveProjectPath(command.projectPath, config.cursor);
           chatContext.set(message.chatId, resolved.projectPath, resolved.alias);
           await messenger.replyText(
             message.messageId,
-            `已切换当前会话项目为: ${resolved.alias ? `@${resolved.alias}` : ''}\n${resolved.projectPath}`
+            formatProjectSwitchMessage(
+              resolved,
+              config.feishu.showFullProjectPath,
+              prev
+            )
           );
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -306,6 +405,15 @@ async function main(): Promise<void> {
             config.cursor,
             chatDefaultPath(message.chatId)
           );
+          const sticky = getStickyWorkspace(message.chatId, config.cursor, chatContext);
+          const workspace = classifyTaskWorkspace(
+            message.chatId,
+            config.cursor,
+            chatContext,
+            command.projectPath,
+            resolved
+          );
+
           if (command.projectPath?.startsWith('@') && resolved.alias) {
             chatContext.set(message.chatId, resolved.projectPath, resolved.alias);
           }
@@ -322,6 +430,28 @@ async function main(): Promise<void> {
             await messenger.replyText(
               message.messageId,
               command.prompt ? FEISHU_HINT_ONLY_REPLY : '请输入任务描述或发送图片/文件'
+            );
+            return;
+          }
+
+          if (
+            config.feishu.blockWideDefaultProject &&
+            !command.projectPath &&
+            workspace.scope === 'default' &&
+            isWideDefaultPath(workspace.resolved.projectPath)
+          ) {
+            await messenger.replyText(
+              message.messageId,
+              [
+                '⚠️ 当前使用全局默认目录，范围过大（用户主目录或进程 cwd），未执行任务。',
+                '',
+                formatPwdMessage(
+                  message.chatId,
+                  config.cursor,
+                  chatContext,
+                  config.feishu.showFullProjectPath
+                ),
+              ].join('\n')
             );
             return;
           }
@@ -349,6 +479,9 @@ async function main(): Promise<void> {
           await runTask(message, resolved.projectPath, prompt, {
             agentMode: command.agentMode,
             model: command.model,
+            resolved,
+            workspace,
+            stickyWorkspace: sticky,
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -363,15 +496,28 @@ async function main(): Promise<void> {
           ? taskManager.getTask(command.taskId)
           : taskManager.getRecentTaskForChat(message.chatId);
         const ctx = chatContext.get(message.chatId);
+        const sticky = getStickyWorkspace(message.chatId, config.cursor, chatContext);
+        const q = taskManager.getChatQueueState(message.chatId);
 
         const parts: string[] = [];
+        parts.push(formatWorkspaceAckLine(sticky, config.feishu.showFullProjectPath));
+        parts.push(`任务策略: ${config.feishu.taskPolicy}`);
+        if (q.isRunning || q.pendingCount > 0) {
+          parts.push(
+            q.isRunning
+              ? `队列: 1 个执行中${q.pendingCount > 0 ? `，${q.pendingCount} 个排队` : ''}`
+              : `队列: ${q.pendingCount} 个排队`
+          );
+        } else {
+          parts.push('队列: 空闲');
+        }
         parts.push(
           mcpConfirm.isApproved(message.chatId, config.cursor)
             ? '扩展能力: 已确认'
             : '扩展能力: 待确认（发任务时会提示）'
         );
         if (ctx) {
-          parts.push(`当前项目: ${ctx.alias ? `@${ctx.alias} ` : ''}${ctx.projectPath}`);
+          parts.push(`绑定记录: ${ctx.alias ? `@${ctx.alias} ` : ''}${ctx.projectPath}`);
         }
 
         if (sessionInfo) {
@@ -396,8 +542,42 @@ async function main(): Promise<void> {
       }
 
       case 'cancel': {
+        const scope = command.cancelScope ?? 'task';
+
+        if (scope === 'current') {
+          const runningId = taskManager.cancelCurrentRunning(message.chatId);
+          if (runningId) {
+            getExecutor(message.chatId).killActive();
+            await messenger.replyText(message.messageId, '已取消当前执行中的任务');
+          } else {
+            await messenger.replyText(message.messageId, '当前没有正在执行的任务');
+          }
+          break;
+        }
+
+        if (scope === 'all') {
+          const { runningTaskId, clearedPending } = taskManager.cancelAllChatTasks(
+            message.chatId
+          );
+          if (runningTaskId) {
+            getExecutor(message.chatId).killActive();
+          }
+          if (runningTaskId || clearedPending > 0) {
+            const parts: string[] = [];
+            if (runningTaskId) parts.push('已取消当前任务');
+            if (clearedPending > 0) parts.push(`已清空 ${clearedPending} 条排队`);
+            await messenger.replyText(message.messageId, parts.join('，'));
+          } else {
+            await messenger.replyText(message.messageId, '没有可取消的任务');
+          }
+          break;
+        }
+
         if (!command.taskId) {
-          await messenger.replyText(message.messageId, '用法: /cancel task-xxxx');
+          await messenger.replyText(
+            message.messageId,
+            '用法: /cancel | /cancel all | /cancel task-xxxx'
+          );
           return;
         }
 
@@ -424,11 +604,26 @@ async function main(): Promise<void> {
             config.cursor,
             chatDefaultPath(message.chatId)
           );
+          const sticky = getStickyWorkspace(message.chatId, config.cursor, chatContext);
+          const workspace = classifyTaskWorkspace(
+            message.chatId,
+            config.cursor,
+            chatContext,
+            undefined,
+            resolved
+          );
           const prompt = buildPromptWithAttachments('', message.attachments);
-          await runTask(message, resolved.projectPath, prompt);
+          await runTask(message, resolved.projectPath, prompt, {
+            resolved,
+            workspace,
+            stickyWorkspace: sticky,
+          });
           break;
         }
-        await messenger.replyText(message.messageId, '发送 /help 查看帮助');
+        await messenger.replyText(
+          message.messageId,
+          '发送 /help 查看帮助；查看工作区: /pwd'
+        );
       }
     }
   });

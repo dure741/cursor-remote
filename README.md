@@ -23,7 +23,8 @@
 | 展示适配 | `feishu-adapt`：Mermaid/HTML/代码引用处理；超长回复最多 **3 张卡片**分片 |
 | MCP | 读取本机 `~/.cursor/mcp.json` 与项目 `.cursor/mcp.json`；飞书确认后传 `--approve-mcps` |
 | 会话 | 按飞书 `chatId` 持久化 Agent session；`/new` 清空 |
-| 队列 | 同一聊天串行执行；新消息会取消当前任务 |
+| 队列 | 默认 **入队**（`FEISHU_TASK_POLICY=queue`）；`/cancel` / `/cancel all` / `/cancel task-xxx` |
+| 工作区 | `/pwd`、任务 ack 与流式顶行显示目录；`/project` 绑定本会话；`@别名` / `/run` 单次路径 |
 | 模式 | `/plan`、`/ask`、默认全能；`/model` 指定模型 |
 | 多项目 | `PROJECT_ALIASES` + `@别名 任务`；`/run 路径 任务` |
 | Windows | 推荐 `CURSOR_AGENT_NODE` + `CURSOR_AGENT_INDEX` 直连，避免 `.cmd` + shell 拆坏 prompt |
@@ -125,9 +126,12 @@ cursor-remote start
 | `/model 模型名 描述` | 指定模型 |
 | `/new` | 新会话（清除 Agent 上下文） |
 | `/project` | 列出项目别名；`/project 别名` 绑定当前会话默认目录 |
-| `/ping` | 桥接健康检查（版本、WS、当前项目） |
-| `/status` | 会话与本 chat 最近任务 |
-| `/cancel task-xxx` | 取消任务 |
+| `/ping` | 桥接健康检查（版本、WS、工作区、队列） |
+| `/pwd` | 当前工作区（绑定 / 默认 / 别名列表） |
+| `/status` | 工作区、队列、会话与最近任务 |
+| `/cancel` | 取消当前执行中的任务 |
+| `/cancel all` | 取消当前并清空排队 |
+| `/cancel task-xxx` | 取消指定任务 |
 | `/mcp-revoke` | 撤销 MCP 确认（下次任务再询问） |
 | `/help` | 帮助 |
 | `确认` / `取消` | MCP 扩展能力确认流程 |
@@ -171,6 +175,11 @@ cursor-remote start
 | `OUTPUT_MAX_LENGTH` | 流式/拼包参考长度 |
 | `STREAM_PUSH_INTERVAL` | 流式更新间隔（ms） |
 | `TASK_TIMEOUT` | 任务超时（ms） |
+| `FEISHU_TASK_POLICY` | `queue`（默认）或 `preempt`（新消息顶掉旧任务） |
+| `FEISHU_QUEUE_MAX` | 每会话排队上限（默认 10） |
+| `FEISHU_SHOW_PROJECT_ON_TASK` | 任务 ack 是否展示工作区（默认 true） |
+| `FEISHU_SHOW_FULL_PROJECT_PATH` | 是否展示绝对路径第二行 |
+| `FEISHU_BLOCK_WIDE_DEFAULT` | 默认目录过宽时拦截直接发任务（默认 true） |
 | `LOG_LEVEL` | 日志级别 |
 
 ## 架构（简要）

@@ -6,7 +6,11 @@ import type { ICursorConfig } from '../config.js';
 import type { ITask } from '../task/types.js';
 import { getLogger } from '../utils/logger.js';
 import { buildAgentArgs } from '../orchestrator/agent-args.js';
-import { extractChangedFiles, extractFilesFromToolEvent } from './stream-parser.js';
+import {
+  extractChangedFiles,
+  extractFilesFromToolEvent,
+  formatToolProgress,
+} from './stream-parser.js';
 
 /** Cursor Agent 执行器的输出回调 */
 export interface IExecutorCallbacks {
@@ -188,6 +192,14 @@ export class CursorAgentExecutor {
               if (toolFiles.length > 0) {
                 const merged = new Set([...(task.changedFiles ?? []), ...toolFiles]);
                 task.changedFiles = [...merged];
+              }
+
+              const toolProgress = formatToolProgress(event);
+              if (toolProgress) {
+                task.progressHint = toolProgress;
+                callbacks.onOutput(task, '').catch((err) => {
+                  logger.error({ err }, '进度回调失败');
+                });
               }
 
               const text = this.extractText(event);

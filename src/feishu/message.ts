@@ -1,7 +1,6 @@
 import type { Client } from '@larksuiteoapi/node-sdk';
 import type { IFeishuDisplayConfig } from '../config.js';
 import { getLogger } from '../utils/logger.js';
-import { adaptForFeishu } from './feishu-adapt.js';
 import {
   buildMdPostContent,
   buildSdkCardContent,
@@ -58,11 +57,9 @@ export class FeishuMessenger {
     return this.reply(messageId, 'image', JSON.stringify({ image_key: imageKey }));
   }
 
-  /** 流式：text 消息（走 adapt，仍可能含管道符表格） */
-  async updateStreamPreview(messageId: string, markdown: string, maxLen: number): Promise<void> {
-    const body = adaptForFeishu(markdown);
-    const slice = body.length > maxLen ? body.slice(0, maxLen) + '…' : body;
-    await this.patch(messageId, 'text', JSON.stringify({ text: `${slice}\n\n⏳ 执行中…` }));
+  /** 流式：更新为已格式化的纯文本（见 buildStreamPreviewText） */
+  async updateStreamPreviewText(messageId: string, text: string): Promise<void> {
+    await this.patch(messageId, 'text', JSON.stringify({ text }));
   }
 
   /** 任务完成：SDK 卡片或 post+md（单条） */

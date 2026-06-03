@@ -14,6 +14,7 @@ export interface ITaskSource {
 }
 
 import type { AgentMode } from '../config.js';
+import type { WorkspaceScope } from '../session/workspace-display.js';
 
 /** 任务定义 */
 export interface ITask {
@@ -43,12 +44,18 @@ export interface ITask {
   finishedAt?: number;
   /** 累积的输出内容 */
   output: string;
+  /** 当前工具/阶段进度（飞书流式展示） */
+  progressHint?: string;
   /** 修改的文件列表 */
   changedFiles: string[];
   /** 错误信息 */
   error?: string;
   /** 飞书状态消息 ID（用于实时更新） */
   statusMessageId?: string;
+  /** 本条任务的工作区来源（用于全程展示） */
+  workspaceScope?: WorkspaceScope;
+  /** 若由 @别名 解析 */
+  workspaceAlias?: string;
 }
 
 /** 任务执行回调 */

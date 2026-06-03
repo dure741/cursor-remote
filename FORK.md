@@ -37,10 +37,11 @@
 ## 其它能力
 
 - Windows、`agent.cmd`、`--approve-mcps`、飞书扩展确认
-- 多 `chatId` 队列、会话持久化
-- `/plan`、`/ask`、`@别名`、`/project`、`/ping` 等
+- 多 `chatId` 队列（默认入队、可配置 preempt）、任务 ack、流式预览与工具进度
+- 工作区：`/pwd`、会话绑定、`@别名` / `/run` 单次路径、执行中顶行目录
+- `/plan`、`/ask`、`@别名`、`/project`、`/ping`、`/cancel` 等
 - 入站图片/文件/post（`im.messageResource` 下载 → prompt）
-- WS 连接失败指数退避重试；`npm test` 冒烟
+- WS：SDK 内置 close→重连 + 桥接层健康检查（长时间不可用则整实例重建）；`npm test` 冒烟
 
 ## 自测
 

@@ -2,6 +2,7 @@ import { generateTaskId } from '../utils/id.js';
 import { getLogger } from '../utils/logger.js';
 import { TaskQueue } from './queue.js';
 import type { AgentMode } from '../config.js';
+import type { WorkspaceScope } from '../session/workspace-display.js';
 import type { ITask, ITaskSource, ITaskCallbacks, TaskStatus } from './types.js';
 
 export interface ICreateTaskOptions {
@@ -9,6 +10,21 @@ export interface ICreateTaskOptions {
   model?: string;
   mcpApproved?: boolean;
   attachments?: string[];
+  /** 已发送 ack 的飞书消息 id，onTaskStart 将 update 而非新发 */
+  initialStatusMessageId?: string;
+  workspaceScope?: WorkspaceScope;
+  workspaceAlias?: string;
+}
+
+export interface IChatQueueState {
+  isRunning: boolean;
+  pendingCount: number;
+  runningTaskId?: string;
+}
+
+export interface ICancelChatResult {
+  runningTaskId: string | null;
+  removedPendingCount: number;
 }
 
 /** 任务管理器 — 按飞书 chatId 分队列 */
@@ -37,6 +53,79 @@ export class TaskManager {
     return queue;
   }
 
+  getChatQueueState(chatId: string): IChatQueueState {
+    const queue = this.chatQueues.get(chatId);
+    let runningTaskId: string | undefined;
+    for (const task of this.tasks.values()) {
+      if (task.source.chatId === chatId && task.status === 'running') {
+        runningTaskId = task.taskId;
+        break;
+      }
+    }
+    return {
+      isRunning: queue?.isRunning ?? false,
+      pendingCount: queue?.length ?? 0,
+      runningTaskId,
+    };
+  }
+
+  /** 抢占模式：取消 running + 清空 pending */
+  cancelChatTasks(chatId: string): ICancelChatResult {
+    const logger = getLogger();
+    let runningTaskId: string | null = null;
+
+    for (const task of this.tasks.values()) {
+      if (task.source.chatId === chatId && task.status === 'running') {
+        task.status = 'cancelled';
+        runningTaskId = task.taskId;
+        logger.info({ taskId: task.taskId, chatId }, '取消正在运行的任务');
+      }
+    }
+
+    let removedPendingCount = 0;
+    const queue = this.chatQueues.get(chatId);
+    if (queue) {
+      const removed = queue.removeBy(
+        (task) => task.source.chatId === chatId && task.status === 'pending'
+      );
+      removedPendingCount = removed.length;
+      for (const task of removed) {
+        task.status = 'cancelled';
+        logger.info({ taskId: task.taskId, chatId }, '取消排队中的任务');
+      }
+    }
+
+    return { runningTaskId, removedPendingCount };
+  }
+
+  /** 取消当前 chat 正在执行的任务 */
+  cancelCurrentRunning(chatId: string): string | null {
+    const logger = getLogger();
+    for (const task of this.tasks.values()) {
+      if (task.source.chatId === chatId && task.status === 'running') {
+        task.status = 'cancelled';
+        logger.info({ taskId: task.taskId, chatId }, '已取消当前运行任务');
+        return task.taskId;
+      }
+    }
+    return null;
+  }
+
+  /** 取消 running + 清空 pending 队列 */
+  cancelAllChatTasks(chatId: string): { runningTaskId: string | null; clearedPending: number } {
+    const runningTaskId = this.cancelCurrentRunning(chatId);
+    const queue = this.chatQueues.get(chatId);
+    let clearedPending = 0;
+    if (queue) {
+      const removed = queue.removeBy(() => true);
+      clearedPending = removed.length;
+      for (const task of removed) {
+        if (task.status === 'pending') task.status = 'cancelled';
+      }
+    }
+    return { runningTaskId, clearedPending };
+  }
+
   async createTask(
     source: ITaskSource,
     projectPath: string,
@@ -59,6 +148,9 @@ export class TaskManager {
       model: options?.model,
       mcpApproved: options?.mcpApproved,
       attachments: options?.attachments,
+      statusMessageId: options?.initialStatusMessageId,
+      workspaceScope: options?.workspaceScope,
+      workspaceAlias: options?.workspaceAlias,
     };
 
     this.tasks.set(taskId, task);
@@ -105,6 +197,8 @@ export class TaskManager {
 
     if (task.status === 'pending') {
       task.status = 'cancelled';
+      const queue = this.chatQueues.get(task.source.chatId);
+      queue?.removeBy((t) => t.taskId === taskId);
       return true;
     }
 
@@ -114,32 +208,6 @@ export class TaskManager {
     }
 
     return false;
-  }
-
-  cancelChatTasks(chatId: string): string | null {
-    const logger = getLogger();
-    let runningTaskId: string | null = null;
-
-    for (const task of this.tasks.values()) {
-      if (task.source.chatId === chatId && task.status === 'running') {
-        task.status = 'cancelled';
-        runningTaskId = task.taskId;
-        logger.info({ taskId: task.taskId, chatId }, '取消正在运行的任务（新消息到达）');
-      }
-    }
-
-    const queue = this.chatQueues.get(chatId);
-    if (queue) {
-      const removed = queue.removeBy(
-        (task) => task.source.chatId === chatId && task.status === 'pending'
-      );
-      for (const task of removed) {
-        task.status = 'cancelled';
-        logger.info({ taskId: task.taskId, chatId }, '取消排队中的任务（新消息到达）');
-      }
-    }
-
-    return runningTaskId;
   }
 
   updateStatus(taskId: string, status: TaskStatus): void {
@@ -169,6 +237,10 @@ export class TaskManager {
       total += q.length;
     }
     return total;
+  }
+
+  getChatPendingCount(chatId: string): number {
+    return this.chatQueues.get(chatId)?.length ?? 0;
   }
 
   cleanup(): void {

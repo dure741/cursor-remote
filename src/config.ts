@@ -56,10 +56,26 @@ export interface IFeishuConfig {
   allowedInbound: Set<'image' | 'file' | 'post' | 'text'>;
   /** WS 重连最大退避毫秒 */
   wsReconnectMaxDelayMs: number;
+  /** 首次连接等待超时毫秒 */
+  wsConnectTimeoutMs: number;
+  /** 连接健康检查间隔毫秒 */
+  wsHealthCheckIntervalMs: number;
+  /** 连续多少次不健康后重建连接 */
+  wsUnhealthyThreshold: number;
   /** 完成态是否尝试回传 workspace 内图片 */
   replyImages: boolean;
   /** 最多回传图片张数 */
   replyImagesMax: number;
+  /** 新任务策略：queue 入队 / preempt 新消息顶掉旧任务 */
+  taskPolicy: 'queue' | 'preempt';
+  /** 每会话排队上限（不含正在执行） */
+  queueMax: number;
+  /** 任务 ack 是否展示当前项目 */
+  showProjectOnTask: boolean;
+  /** 是否在 ack 中展示绝对路径第二行 */
+  showFullProjectPath: boolean;
+  /** 工作区过宽时是否拦截直接发任务 */
+  blockWideDefaultProject: boolean;
 }
 
 export type AgentMode = '' | 'plan' | 'ask';
@@ -200,6 +216,10 @@ function parseProjectAliases(raw: string): Record<string, string> {
   return aliases;
 }
 
+function parseTaskPolicy(raw: string): 'queue' | 'preempt' {
+  return raw.trim().toLowerCase() === 'preempt' ? 'preempt' : 'queue';
+}
+
 export function loadConfig(): IAppConfig {
   const agentModeRaw = optionalEnv('CURSOR_AGENT_MODE', '').toLowerCase();
   const agentMode: AgentMode =
@@ -219,8 +239,16 @@ export function loadConfig(): IAppConfig {
       maxAttachmentBytes: maxMb * 1024 * 1024,
       allowedInbound: parseAllowedInbound(optionalEnv('FEISHU_ALLOWED_INBOUND', 'image,file,post,text')),
       wsReconnectMaxDelayMs: optionalEnvNumber('WS_RECONNECT_MAX_DELAY_MS', 30_000),
+      wsConnectTimeoutMs: optionalEnvNumber('WS_CONNECT_TIMEOUT_MS', 60_000),
+      wsHealthCheckIntervalMs: optionalEnvNumber('WS_HEALTH_CHECK_INTERVAL_MS', 10_000),
+      wsUnhealthyThreshold: optionalEnvNumber('WS_UNHEALTHY_THRESHOLD', 3),
       replyImages: optionalEnvBool('FEISHU_REPLY_IMAGES', false),
       replyImagesMax: optionalEnvNumber('FEISHU_REPLY_IMAGES_MAX', 3),
+      taskPolicy: parseTaskPolicy(optionalEnv('FEISHU_TASK_POLICY', 'queue')),
+      queueMax: optionalEnvNumber('FEISHU_QUEUE_MAX', 10),
+      showProjectOnTask: optionalEnvBool('FEISHU_SHOW_PROJECT_ON_TASK', true),
+      showFullProjectPath: optionalEnvBool('FEISHU_SHOW_FULL_PROJECT_PATH', false),
+      blockWideDefaultProject: optionalEnvBool('FEISHU_BLOCK_WIDE_DEFAULT', true),
     },
     cursor: {
       agentPath: resolveCursorAgentPath(),

@@ -39,10 +39,13 @@ export interface IParsedCommand {
     | 'mcp_revoke'
     | 'ping'
     | 'project'
+    | 'pwd'
     | 'unknown';
   projectPath?: string;
   prompt?: string;
   taskId?: string;
+  /** cancel: current | all | task */
+  cancelScope?: 'current' | 'all' | 'task';
   agentMode?: AgentMode;
   model?: string;
 }
@@ -231,6 +234,13 @@ export function parseCommand(text: string): IParsedCommand {
     return { type: 'project' };
   }
 
+  if (
+    /^\/(?:pwd|where|cwd)$/i.test(trimmed) ||
+    /^(?:当前目录|工作目录|在哪|现在在哪个目录)$/.test(trimmed)
+  ) {
+    return { type: 'pwd' };
+  }
+
   const projectSetMatch = trimmed.match(/^\/(?:project|项目)\s+(\w+)\s*$/);
   if (projectSetMatch) {
     return { type: 'project', projectPath: `@${projectSetMatch[1]}` };
@@ -246,9 +256,18 @@ export function parseCommand(text: string): IParsedCommand {
     return { type: 'status', taskId: statusMatch[1] };
   }
 
+  const cancelAllMatch = trimmed.match(/^\/cancel\s+all$/i);
+  if (cancelAllMatch) {
+    return { type: 'cancel', cancelScope: 'all' };
+  }
+
+  if (trimmed === '/cancel' || trimmed === '取消') {
+    return { type: 'cancel', cancelScope: 'current' };
+  }
+
   const cancelMatch = trimmed.match(/^\/cancel\s+(task-\S+)$/);
   if (cancelMatch) {
-    return { type: 'cancel', taskId: cancelMatch[1] };
+    return { type: 'cancel', cancelScope: 'task', taskId: cancelMatch[1] };
   }
 
   const modelMatch = trimmed.match(/^\/model\s+(\S+)\s+(.+)$/s);
@@ -309,10 +328,13 @@ export function getHelpMessage(): string {
     '• /model 模型名 描述 — 指定模型',
     '• @别名 描述 — 切换项目（PROJECT_ALIASES）',
     '• /project — 列出别名；/project 别名 — 绑定当前会话项目',
+    '• /pwd — 查看当前工作区（下一条任务将在哪执行）',
     '• /run [路径] 描述 — 指定目录',
     '• /status — 会话与任务状态',
     '• /ping — 桥接健康检查',
-    '• /cancel task-xxx — 取消任务',
+    '• /cancel — 取消当前执行中的任务',
+    '• /cancel all — 取消当前任务并清空排队',
+    '• /cancel task-xxx — 取消指定任务',
     '• /mcp-revoke — 撤销扩展确认（下次再确认）',
     '• /help — 本帮助',
     '',

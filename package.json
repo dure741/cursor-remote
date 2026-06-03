@@ -1,6 +1,6 @@
 {
   "name": "@durui/cursor-remote",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "飞书 ↔ 本机 Cursor Agent 桥接：多模态入站、SDK 卡片、MCP 确认、会话与项目绑定",
   "type": "module",
   "main": "dist/index.js",

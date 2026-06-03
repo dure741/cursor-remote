@@ -2,6 +2,8 @@
  * Cursor Agent 输出流解析器
  */
 
+import { basename } from 'path';
+
 export interface IParsedChunk {
   raw: string;
   isProgress: boolean;
@@ -49,6 +51,36 @@ export function extractFilesFromToolEvent(event: Record<string, unknown>): strin
   }
 
   return files;
+}
+
+/** 从 stream-json tool_use 事件生成飞书进度行 */
+export function formatToolProgress(event: Record<string, unknown>): string | null {
+  const type = event['type'] as string | undefined;
+  if (type !== 'tool_use' && type !== 'tool_call') return null;
+
+  const name = String(event['name'] ?? event['tool_name'] ?? '').trim();
+  const files = extractFilesFromToolEvent(event);
+  const file = files[0] ? basename(files[0]) : null;
+  const tool = name.toLowerCase();
+
+  if (file) {
+    if (/read|view|cat/.test(tool)) return `📖 正在读取 ${file}`;
+    if (/write|edit|strreplace|patch|apply/.test(tool)) return `✏️ 正在修改 ${file}`;
+    if (/grep|search|glob|find/.test(tool)) return `🔍 正在搜索 · ${file}`;
+    if (/shell|terminal|run|exec|command/.test(tool)) return `⚙️ 正在执行命令…`;
+    return name ? `🔧 ${name} · ${file}` : `🔧 正在处理 ${file}`;
+  }
+
+  if (/shell|terminal|run|exec|command/.test(tool)) return `⚙️ 正在执行命令…`;
+  if (/grep|search|glob|find/.test(tool)) return `🔍 正在搜索…`;
+  if (name) return `🔧 正在调用 ${name}…`;
+  return '🔧 正在执行…';
+}
+
+/** 保留尾部内容，适合流式预览 */
+export function truncateTail(text: string, maxLength: number): string {
+  if (maxLength <= 0 || text.length <= maxLength) return text;
+  return `…${text.slice(-Math.max(0, maxLength - 1))}`;
 }
 
 export function stripAnsi(text: string): string {
